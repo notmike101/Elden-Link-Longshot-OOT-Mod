@@ -446,6 +446,7 @@ const api = {
     },
     'longshot/player': { default: player }, 'longshot/storage': { save }, 'longshot/gfx': gfx,
     'longshot/input': {
+        pointer: {},
         pad: {
             /**
              * Read the simulated controller and targeting button.

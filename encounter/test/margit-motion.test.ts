@@ -17,15 +17,16 @@ export default {
         const first = motion.turn(175, origin, left, 'QuickTurn', 1 / 60)!;
         let yaw = first;
 
-        for (let i = 0; i < 34; i++) {
+        // The mark at -135° is only 50° past the starting yaw, not a full reversal.
+        for (let i = 0; i < 41; i++) {
             const next = motion.turn(yaw, origin, left, 'QuickTurn', 1 / 30)!;
 
-            a.ok(next >= yaw && next - yaw < 10);
+            a.ok(next >= yaw && next <= 225 && next - yaw < 10);
             yaw = next;
         }
 
         a.equal(first, 175);
-        a.ok(yaw > 345 && yaw <= 355);
+        a.equal(yaw, 225);
         a.equal(motion.turn(yaw, origin, target, 'WeaponAttack', 1 / 60), undefined);
     },
     /**

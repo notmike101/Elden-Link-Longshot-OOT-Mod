@@ -748,7 +748,10 @@ export class StaffCombat {
             }
         }
 
-        if (this.afterLanding && range > 7.5) {
+        // A pressured retreat can go directly from BackStep_Ed to Run and then J1.
+        const retreat = this.command === 'BackStep_Ed' && this.aggression === 'pressure' && !this.firstDraw;
+
+        if ((this.afterLanding || retreat) && range > 7.5) {
             const volley = byAction.get(3_017)!;
 
             if (range <= volley.range[1] && this.eligible(volley, range, angle) && !this.cooling(volley.action, volleyCooldown)) {

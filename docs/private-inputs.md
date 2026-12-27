@@ -35,7 +35,7 @@ Elden-Link-Private-PreMotion-0.5.0/
 
 ## On the new PC
 
-**Updating from `22586aa`?** Both revisions say 0.5.0. The current motion tool no longer changes guard settings in the boss pack. Use the current tools and your preserved **pre-motion transfer**, even on the original PC. Do not use the old upgraded overlay or installed mod as input. If you no longer have the original transfer, recover the matching pre-motion conversion before continuing.
+**Updating from an earlier 0.5.0 build?** The footwork update changes all four animation banks (`MargitFight_A0`, `Rct`, `Spc` and `Sctl`), including movement, attacks and landing recovery. Overlays built from `a4f186b` through `bee426c` still have the old banks. Use your original **pre-motion transfer**, even on the original PC. If you no longer have it, recover the matching pre-motion conversion first. An older installation or upgraded overlay cannot replace it.
 
 Put the transfer in your home directory or adjust `$transfer` below. Check the manifest against the hash saved separately. The verifier compares the actual files to the expected inventory, rejects additional files and checks every digest. It does not trust the manifest to select paths. Recopy a missing or damaged file from the original; never regenerate the checksum to hide a mismatch.
 
@@ -47,7 +47,7 @@ python tools/install.py verify-inputs --assets $transfer
 if ($LASTEXITCODE) { throw 'Stop and recopy the original inputs' }
 ```
 
-**Pre-motion copy or update from `22586aa`:** create a new output folder. This requires the matching pre-motion banks and 292-node converted graph. Do not run the motion tool on its own output. Keep the original for future rebuilds. Before installing, back up your saves, disable the previous mod and close the game.
+**Pre-motion copy or update:** create a new output folder. This requires the matching pre-motion banks and 292-node converted graph. Do not run the motion tool on its own output. Keep the original for future rebuilds. Before installing, back up your saves, disable the previous mod and close the game.
 
 ```powershell
 $assets = Join-Path $HOME ("Elden-Link-Private-0.5.0-" + [guid]::NewGuid())
@@ -65,7 +65,7 @@ if ($LASTEXITCODE) { throw 'Installation failed; do not enable the mod' }
 
 The motion upgrader compares the original body, boss pack, four banks, graph and event table to the eight compressed-file hashes in `tools/motion_inputs.py` before changing anything. It modifies the copied body, boss pack and four animation banks. It leaves the original and the linked command and event files intact.
 
-Installation rejects any of the six original files and the obsolete `22586aa` boss pack, even if all other files are current. That pack's compressed SHA-256 is `67c4bdd677b4c5fd2b9a048582ec0ed040aa74f83253b47789c9121f952fdb5c`. To repair a mixed set, rebuild all files from the original transfer. Transfer verification checks copy integrity, not installation compatibility.
+Installation rejects any of the six original files, any of the four known pre-footwork banks and the obsolete `22586aa` boss pack, even if all other files are current. That pack's compressed SHA-256 is `67c4bdd677b4c5fd2b9a048582ec0ed040aa74f83253b47789c9121f952fdb5c`. To repair a mixed set, rebuild all files from the original transfer. Transfer verification checks copy integrity, not installation compatibility.
 
 For other conversions the installer checks the named inputs, file sizes, self-contained GLBs, PNG chunks, compressed resource headers, rig anchors, clip names and joint references, actor-pack references, command aliases, contact bindings, WAV format and Vorbis decoding. It doesn't recognize every incompatible revision, prove the motion or audio is correct, or certify in-game behavior. A recompressed old file is not an exact hash match. Use one conversion you trust and test it on a separate profile.
 

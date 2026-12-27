@@ -13,6 +13,7 @@ This project adds a single-player Margit duel to adult Link’s Hyrule Field. Th
 - `margit-controller.ts` coordinates pursuit, guard, stagger and native animation slots. `margit-moves.ts` defines action IDs and timing. `margit-combat.ts` selects attacks and continuations. `margit-motion.ts` computes turns and travel. Give only one system control of the root per update.
 - `margit-spectral.ts` dispatches attacks and reads the confirmed animation clock. Keep 30 Hz action frames separate from elapsed seconds. Action commitment does not determine when aim locks. Freeze aim at the attack’s lock frame or at each dagger’s release. An offer is not a play. An effect is not a hit. Match contacts by actor key in `margit-shots.ts` and `margit-strike.ts`.
 - Keep presentation in `margit-audio.ts`, `margit-vfx.ts`, `effects.ts` and `hud.tsx`. Preserve native collision authority. Never add damage to compensate for missing visuals.
+- `effects.ts` owns the temporary entrance and low lock-on camera through `DuelView`. `main.ts` binds it to one attempt. Keep `camera.write` disclosed in the update and play guides. Check that manual camera input, loss of lock during combat and cleanup return control to the game.
 
 ## Code conventions
 
@@ -37,9 +38,9 @@ The tools ZIP supports the portable tests without npm. For lint, type checks, SD
 ## Private installation and runtime QA
 
 1. Use a [trusted private transfer](docs/private-inputs.md). Retail or loose files alone cannot rebuild the merged rig and graphs. Verify `SHA256SUMS` against an independently retained digest. Run `python tools/install.py verify-inputs --assets $transfer`.
-2. Rebuild from the preserved pre-motion transfer with `python tools/motion.py --authorized "$transfer/overlay" "$assets/overlay"` in a new destination. Never upgrade an upgraded overlay. Commit `22586aa` also reports 0.5.0, but its boss pack is obsolete. Use `$assets = $transfer` only for a transfer built with the current tool. Test stale-pack rejection separately from transfer integrity.
+2. Rebuild from the original pre-motion transfer with `python tools/motion.py --authorized "$transfer/overlay" "$assets/overlay"` in a new destination. Never upgrade an upgraded overlay. Builds from `a4f186b` through `bee426c` report 0.5.0 but lack the updated `MargitFight_A0`, `Rct`, `Spc` and `Sctl` banks. Use `$assets = $transfer` only for a transfer built with the current tool. Test rejection of old banks and the `22586aa` pack separately from transfer integrity.
 3. Back up saves. Close the game. Set `$profileDir` to a separate disposable profile. Run `python tools/install.py install --authorized --assets $assets --profile $profileDir` only with permission to use the inputs.
-4. For authorized [live QA](docs/play-troubleshooting.md), use one instance, no modpack and only the private mod. Restart after enabling it. Hold ZL at the summon prompt. Compare normal-speed play with controlled guard, dodge and contact tests. Check phase changes, defeat and rematch. Report observed results separately from simulations and untested cases.
+4. For authorized [live QA](docs/play-troubleshooting.md), use one instance, no modpack and only the private mod. Restart after enabling it. Hold ZL at the summon prompt. Compare normal-speed play with controlled guard, dodge and contact tests. Check phase changes, defeat and rematch. On a player loss, check the HUD fade and dialogue separately from actor motion: the game can freeze field actors during the death movie. Report observed results separately from simulations and untested cases.
 5. For [footwork QA](docs/play-troubleshooting.md#measure-foot-sliding), run the standalone observer in the private session. Record game-window video without audio. Compare the same actions and grounded windows at normal speed. Check candidate slides, pops and reversals in the video. Keep samples, timing data, reports and clips out of the source kit.
 
 ## Publication and Git identity

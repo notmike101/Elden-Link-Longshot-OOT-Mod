@@ -34,6 +34,50 @@ const settleCrouch = 1;
 const settleRise = 23 / 30;
 
 /**
+ * Trim only the outward excess of a measured retreat. The snapshot trails a write
+ * by three updates: two free steps, then one native integration after the setter.
+ *
+ * @param p - Observed position.
+ * @param velocity - Native velocity in metres per second.
+ * @param radius - Observed arena radius.
+ * @param landing - The exit already decays by 0.7 per update.
+ * @param airborne - Only an airborne retreat follows the ballistic arc.
+ * @returns Pre-integration goal when the projected retreat would cross the rim.
+ */
+function brakeRetreat(p: Point, velocity: Point, radius: number, landing: boolean, airborne: boolean) {
+    const x = (p.x - margitCenter.x) / radius;
+    const z = (p.z - margitCenter.z) / radius;
+    const dx = velocity.x / 60;
+    const dz = velocity.z / 60;
+    const outward = x * dx + z * dz;
+
+    if (outward <= 0) {
+        return;
+    }
+
+    // Leave enough room for the native landing coast, including its first full step.
+    const reach = (landing ? 0 : 3) + 1 / (1 - 0.7);
+    const tangent = reach * (z * dx - x * dz);
+    /* Ground contact changes the sampled speed. Keep 3 cm of clearance so a
+       pending flight brake does not queue another correction for rounding noise. */
+    const limit = Math.sqrt(Math.max(0, (margitRadius - (landing ? 0 : 0.03)) ** 2 - tangent ** 2));
+    const excess = radius + reach * outward - limit;
+
+    if (excess <= 0) {
+        return;
+    }
+
+    // The 60 Hz carrier loses 29 m/s². Reusing the old Y rewinds the jump.
+    const lead = landing ? 1 + 0.7 : 2;
+
+    return {
+        x: p.x + lead * dx - excess * x,
+        y: airborne ? p.y + (2 * velocity.y - 3 * 29 / 60) / 60 : p.y,
+        z: p.z + lead * dz - excess * z,
+    };
+}
+
+/**
  * Keep committed movement inside the arena without steering a leap at a moving player.
  *
  * @param p - Current boss position.
@@ -44,10 +88,11 @@ const settleRise = 23 / 30;
  * @param name - Body command.
  * @param grounded - Native foot contact.
  * @param dt - Elapsed seconds.
+ * @param velocity - Native body velocity, if available.
  * @returns Corrected position if braking or returning.
  */
 function containment(p: Point, target: Point, range: number, radius: number, priorRadius: number,
-    name: string, grounded: boolean | null, dt: number) {
+    name: string, grounded: boolean | null, dt: number, velocity: Point | null) {
     const room = margitRadius - radius;
 
     if (room >= retreatRoom || dt <= 0) {
@@ -55,6 +100,11 @@ function containment(p: Point, target: Point, range: number, radius: number, pri
     }
 
     const backstep = name === 'BackStep' || name === 'BackStep_Ed';
+
+    if (backstep && velocity && room >= 0) {
+        return brakeRetreat(p, velocity, radius, name === 'BackStep_Ed', grounded === false);
+    }
+
     const flight = name === 'JumpAttack_Lp' || name === 'Z_MargitKnife3009' || name === 'Z_MargitStaff3029'
         || name === 'Z_MargitHammer3027' || name === 'Z_MargitHammer3026';
     const mobile = grounded && (name === 'Walk' || name === 'Run');
@@ -109,6 +159,56 @@ function containment(p: Point, target: Point, range: number, radius: number, pri
     }
 
     return { x: p.x + x * step, y: p.y, z: p.z + z * step };
+}
+
+/**
+ * Project a rim-hugging Strafe three snapshots ahead and trim only its outward excess.
+ *
+ * A queued write lands where the native body will be, not where it stands, so the goal
+ * keeps the tangent and cancels the drift past the safety ring instead of fighting the
+ * current root. The walk rate scales to the travel that survives the trim, so a pinned
+ * strafe steps with its slide instead of marching in place.
+ *
+ * @param p - Current boss position.
+ * @param velocity - Native body velocity in metres per second.
+ * @param radius - Current distance to the arena center.
+ * @returns The clamped goal and its matching walk rate when the strafe risks the rim.
+ */
+function strafeClamp(p: Point, velocity: Point, radius: number) {
+    if (radius <= 0) {
+        return;
+    }
+
+    const ux = (p.x - margitCenter.x) / radius;
+    const uz = (p.z - margitCenter.z) / radius;
+    const outward = velocity.x * ux + velocity.z * uz;
+
+    if (outward <= 0) {
+        return;
+    }
+
+    /* The snapshot trails a queued write by three updates: two free steps, then the native
+       integration after the setter. Project past that lag or the correction lands behind. */
+    const lead = 3;
+    const qx = p.x + lead * velocity.x / 60;
+    const qz = p.z + lead * velocity.z / 60;
+    const dx = qx - margitCenter.x;
+    const dz = qz - margitCenter.z;
+    const projected = Math.hypot(dx, dz);
+    const limit = margitRadius - 1.5;
+
+    if (projected <= limit) {
+        return;
+    }
+
+    const excess = projected - limit;
+    const speed = Math.hypot(velocity.x, velocity.z);
+    const retained = Math.sqrt(Math.max(0, speed * speed - outward * outward));
+
+    return {
+        goal: { x: qx - excess * ux, y: p.y, z: qz - excess * uz },
+        rate: Math.max(retained / speed, 0.05),
+    };
 }
 
 /**
@@ -507,6 +607,8 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
     let settle: { root: Point; yaw: number } | undefined;
     let paced: Actor | undefined;
     let pace = 1;
+    let rimPaced: Actor | undefined;
+    let strafeHeld = false;
     let diagAnimN = 0;
     let diagRefusalFrame = -99;
     // Undefined once the handoff is queued, until the observed body slot changes.
@@ -522,6 +624,14 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
             actors.clearAnimRate(paced, { slot: 0 });
             paced = undefined;
             pace = 1;
+        }
+    }
+
+    /** End the rim strafe's held walk rate exactly once, when the block releases. */
+    function releaseRim() {
+        if (rimPaced) {
+            actors.clearAnimRate(rimPaced, { slot: 0 });
+            rimPaced = undefined;
         }
     }
 
@@ -756,15 +866,9 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
                 traceReservation = true;
             }
         },
-        /**
-         * Let a released impact finish and transfer the static weapon to the lethal pose.
-         *
-         * @returns The visible grip prop, if any.
-         */
+        /** Let the released impact finish, but retire the grip with its attack. */
         onPlayerDeath() {
             playerDied = true;
-
-            return spectral.detachGrip();
         },
         /** Drop rules before the encounter can skip an update. */
         revoke() {
@@ -892,7 +996,29 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
                 paceStaff(boss.actor, name);
             }
 
-            let next = containment(boss.position, target, range, radius, priorRadius, name, boss.onGround, dt);
+            let next = containment(boss.position, target, range, radius, priorRadius, name, boss.onGround, dt, boss.velocity);
+
+            /* While the rim Strafe is pinned it owns the root: containment's brake would
+               land behind the delayed write and sawtooth the tangent. */
+            const strafe = boss.onGround && dt > 0 && boss.velocity && boss.behaviour === 'Strafe'
+                && (name === 'Walk' || name === 'Run')
+                ? strafeClamp(boss.position, boss.velocity, radius)
+                : undefined;
+
+            if (strafe) {
+                next = strafe.goal;
+
+                if (actors.setAnimRate(boss.actor, 0, strafe.rate)) {
+                    rimPaced = boss.actor;
+                }
+
+                strafeHeld = true;
+            } else if (strafeHeld) {
+                // Release: native travel owns the root this update; the brake returns next frame.
+                releaseRim();
+                next = undefined;
+                strafeHeld = false;
+            }
 
             /* The body slot can outlast the protected opening. Cancel the donor's
                horizontal travel until it releases the recoil, never its floor contact. */
@@ -1165,6 +1291,7 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
 
             cleared = true;
             retire(releaseRate);
+            retire(releaseRim);
             retire(clearFlare);
             retire(clearWave);
             pursuit.reset();

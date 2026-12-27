@@ -1,5 +1,5 @@
 import { has, NewerDataError, QuotaError } from 'longshot';
-import type { Actor, ActorDamage, ActorGuard, ActorInfo, GameState, PlayerState, Voice, WorldShape } from 'longshot';
+import type { Actor, ActorDamage, ActorGuard, ActorInfo, GameState, PlayerState, Voice } from 'longshot';
 import actors from 'longshot/actors';
 import game from 'longshot/game';
 import { pad } from 'longshot/input';
@@ -11,7 +11,7 @@ import { overlap, ray } from 'longshot/world';
 import { Cast } from './cast.ts';
 import { Duel, bearing, distance, encounterKeys, margitCenter, margitRadius, margitReserve, spells } from './duel.ts';
 import type { Point, Technique } from './duel.ts';
-import { Sigil, Boundary, Apparition, fade } from './effects.ts';
+import { Sigil, Boundary, Apparition, DuelView } from './effects.ts';
 import { hud } from './hud.tsx';
 import { reset as resetAudio, playIntro, playBark, startPhase1, playVictory, playDeath, startPhase2 } from './margit-audio.ts';
 import { daggerType } from './margit-shots.ts';
@@ -41,8 +41,8 @@ type MargitController = {
     update(boss: ActorInfo, target: Point, dt: number): void;
     /** Open the one-time hammer opportunity after the phase threshold. */
     phaseTwo?(): void;
-    /** Transfer the visible grip prop before combat disarms. */
-    onPlayerDeath?(): WorldShape | undefined;
+    /** Keep only released impacts when disarming a lethal blow. */
+    onPlayerDeath?(): void;
     /** Remove the previous update's native attack substitution. */
     revoke?(): void;
     /**
@@ -125,10 +125,10 @@ let key: string | null = null;
 // save.loaded replaces the Duel, so its identity also identifies this save session.
 let pendingDeath: { run: Duel; key: string } | undefined;
 // Link can die after the last playable update. Keep his validated frame until adjudication.
-let activeLink: { key: string; frame: number; died: boolean } | undefined;
-let victoryPose: { actor: Actor; weapon: WorldShape | undefined; frame: number } | undefined;
+let activeLink: { key: string; frame: number; died: boolean; view: DuelView } | undefined;
 let deathElapsed: number | undefined;
 const resultHold = 4;
+const lossFade = 0.4;
 let deathPoint: Point | undefined;
 let collapse: { actor: Actor; held: boolean } | undefined;
 let bossReturnElapsed = 0;
@@ -154,7 +154,7 @@ let lastMove = '';
  * @param charge - Fraction of a completed summon hold, independent of boss life.
  */
 function banner(title = '', hint = '', life = 0, max = 0, charge = 0) {
-    Object.assign(hud, { title, hint, life, max, charge, margit: !!boss.createController });
+    Object.assign(hud, { title, hint, life, max, charge, margit: !!boss.createController, opacity: 1 });
 }
 
 /**
@@ -210,7 +210,6 @@ function endCombat() {
     }
 
     sign.clear();
-    perimeter.clear();
 }
 
 /** Restore the body slot before a skip, reload or transition out of Die. */
@@ -222,15 +221,9 @@ function endCollapse() {
     collapse = undefined;
 }
 
-/** Release only this attempt's victory pose and retire its native actor. */
+/** Release any held animation rate and retire this attempt's native actor. */
 function removeOpponent() {
     endCollapse();
-
-    if (victoryPose) {
-        actors.freeze(victoryPose.actor, false);
-        victoryPose.weapon?.release();
-        victoryPose = undefined;
-    }
 
     if (key) {
         actors.remove(key);
@@ -241,6 +234,7 @@ function removeOpponent() {
 /** Reset the arena, leaving field clearance to the field monitors. */
 function clearArena() {
     endCombat();
+    perimeter.clear();
     removeOpponent();
 
     sigil.clear();
@@ -1157,7 +1151,7 @@ async function summon(run: Duel, p: Point): Promise<void> {
             }
 
             refillHearts(link);
-            activeLink = { key: local.key, frame: game.state().frame, died: false };
+            activeLink = { key: local.key, frame: game.state().frame, died: false, view: run.own(new DuelView()) };
             introduce();
 
             return;
@@ -1199,22 +1193,10 @@ function activate(run: Duel): void {
     log.info('trial active', key);
 }
 
-/** Hold the lethal frame without requesting a new animation or retaining any hitboxes. */
-function holdVictory() {
-    const opponent = key && actors.list({ key }).at(0);
-    const weapon = controller?.onPlayerDeath?.();
-
-    if (opponent && opponent.life && !pendingDeath && actors.freeze(opponent.actor, true)) {
-        victoryPose = { actor: opponent.actor, weapon, frame: game.state().frame };
-    } else {
-        weapon?.release();
-    }
-}
-
 /** Resolve a player loss and play the opponent’s victory line when available. */
 function onDefeat() {
     if (controller && !activeLink?.died) {
-        holdVictory();
+        controller.onPlayerDeath?.();
     }
 
     if (duel.finish(false)) {
@@ -1222,8 +1204,9 @@ function onDefeat() {
 
         if (boss.createController) {
             endCombat();
+            perimeter.dismiss();
             sigil.clear();
-            banner();
+            wait = lossFade;
             dialogue = playVictory();
         } else {
             clearArena();
@@ -1246,6 +1229,7 @@ function onVictory(run: Duel, deadKey: string, opponent?: ActorInfo) {
     }
 
     endCombat();
+    perimeter.clear();
     let hint = boss.createController ? 'Release and press ZL to skip' : 'Return to the gold circle for a rematch';
 
     if (!clearRecorded) {
@@ -1324,9 +1308,9 @@ actors.died.on((e) => {
     }
 
     if (activeLink && !activeLink.died && e.key === activeLink.key && e.frame === activeLink.frame) {
-        // The next update may already be in the death movie, when pose requests are refused.
+        // Disarm now but let the native strike recover; freezing also stops the body animation.
         activeLink.died = true;
-        holdVictory();
+        controller?.onPlayerDeath?.();
         duel.disarm();
     }
 });
@@ -1533,6 +1517,7 @@ game.update.on(({ dt }) => {
     }
 
     if (boss.createController && g.mode !== 'play') {
+        activeLink?.view.clear();
         armed = false;
         skipArmed = false;
         hold = 0;
@@ -1547,21 +1532,21 @@ game.update.on(({ dt }) => {
     }
 
     if (duel.stage === 'PlayerDefeated') {
-        // Keep the lethal frame after the line finishes, until the movie ends or the map unloads.
+        // The opponent belongs to this death sequence, never to the revived player.
         const revived = g.mode === 'play' && (player.state()?.life ?? 0) > 0;
+
+        if (boss.createController && wait > 0) {
+            wait = revived ? 0 : Math.max(0, wait - dt);
+            hud.opacity = wait / lossFade;
+
+            if (!wait) {
+                banner();
+            }
+        }
 
         if (revived) {
             removeOpponent();
-        } else if (victoryPose?.weapon) {
-            // World models bypass the field's native fade on Game Over frames 120–210.
-            const age = g.frame - victoryPose.frame;
-
-            if (age >= 210) {
-                victoryPose.weapon.release();
-                victoryPose.weapon = undefined;
-            } else if (age > 120) {
-                fade(victoryPose.weapon, (210 - age) / 90);
-            }
+            perimeter.clear();
         }
 
         if (revived && !dialogue?.playing()) {
@@ -1728,6 +1713,12 @@ game.update.on(({ dt }) => {
     }
 
     if (activeLink) {
+        if (a?.position && a.file === margitFile && a.life && a.maxLife === attemptLife) {
+            activeLink.view.update(p, a.position, a.key, duel.stage === 'Initializing', dt);
+        } else {
+            activeLink.view.clear();
+        }
+
         if (!insideFog(p, d, link.velocity)) {
             return stop('The seal was broken');
         }

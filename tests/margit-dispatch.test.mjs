@@ -505,6 +505,23 @@ test('after a plunge the next safe stride can throw instead of another native ju
     assert.deepEqual(recoils, []);
 });
 
+test('pressure can replace the next distant Run after a retreat, never a committed J1', (t) => {
+    const { step, boss, controller, target } = attempt(t, 3, 0);
+
+    for (let i = 0; i < 2; i++) {
+        controller.guarded({ type: 'Player', reaction: 'held', frame: boss.frame, sourceKey: boss.key, ownerKey: boss.key });
+        step('WeaponAttackChance');
+    }
+
+    step('BackStep');
+    target.z = boss.position.z + 8.16;
+    const rules = step('BackStep_Ed');
+
+    assert.equal(rules.find((rule) => rule.name === 'Run')?.replace, 'Z_MargitThrow');
+    assert.ok(!step('JumpAttack_St').some((rule) => rule.replace || rule.cancel));
+    assert.deepEqual(recoils, []);
+});
+
 for (const [phase, expected] of [[1, 'Z_MargitKnife3014'], [2, 'Z_MargitSword3030']]) {
     test(`a grounded Walk after a spent J1 can commit ${expected} once without stealing the jump`, (t) => {
         const { step, boss, run } = attempt(t, 2.4);
@@ -683,7 +700,7 @@ test('brief slope contact gaps cannot walk a volley into jump range during delay
         if (actor === boss.actor) {
             assert.equal(boss.onGround, true);
             assert.equal(point.z, origin.z, 'never rebase the plant on accumulated Run displacement');
-            assert.equal(point.y, boss.position.y);
+            assert.equal(point.y, origin.y, 'use the slope height at the planted Z, not the later Run step');
             corrections.set(boss.frame + 3, point.z);
         }
 
@@ -703,6 +720,91 @@ test('brief slope contact gaps cannot walk a volley into jump range during delay
 
     assert.ok(peak < 0.45, `grounded-reference drift: ${peak}`);
     assert.deepEqual(recoils, [[boss.actor, 0, 'Z_ResumeRun']], 'restore the running stride through its playable alias');
+});
+
+/**
+ * Allow the donor jump to blend, never to be redirected, retimed or cancelled.
+ *
+ * @param {object} rule - Active animation rule.
+ * @returns {boolean} Whether a private move interferes with a native interruption.
+ */
+function unsafeInterrupt(rule) {
+    if (rule.name === 'JumpAttack_St') {
+        return !!(rule.cancel || rule.replace || rule.rate !== undefined || !(rule.blend > 0));
+    }
+
+    return /BackStep|JumpAttack|Damage|Die/.test(rule.name);
+}
+
+for (const frame of [41.5, 61]) {
+    test(`a native J1 can blend out of the staff windup at f${frame} without taking the follow-up`, (t) => {
+        const { step, boss, target, rules } = staffOpener(t, 3_021, 3.8);
+        const startup = rules.find((rule) => rule.name === 'JumpAttack_St');
+
+        boss.behaviour = 'Strafe';
+        target.z = boss.position.z + 5.95;
+        const winding = step('Z_MargitStaff3021', 3_021, frame);
+        const run = winding.find((rule) => rule.name === 'Run');
+
+        assert.ok(frame < 61 ? run.cancel : run.replace === 'Z_MargitStaff3022');
+        assert.ok(startup.blend > 0 && !startup.replace && !startup.cancel);
+        assert.deepEqual(winding.find((rule) => rule.name === 'JumpAttack_St'), startup);
+        boss.behaviour = 'Run';
+        target.z = boss.position.z + 6.08;
+        assert.ok(!step('JumpAttack_St').some((rule) => rule.cancel || rule.replace));
+        assert.deepEqual(recoils, []);
+    });
+}
+
+test('a planted windup keeps the same footing through delayed writes and two shallow contact gaps', (t) => {
+    const { step, boss } = staffOpener(t, 3_021, 3);
+    const origin = boss.position;
+    const writes = new Map();
+
+    boss.behaviour = 'Strafe';
+    t.mock.method(actors, 'setPosition', (_actor, point) => {
+        assert.ok(boss.onGround);
+        writes.set(boss.frame + 3, point.x);
+
+        return true;
+    });
+
+    for (let frame = 6; frame < 44; frame++) {
+        boss.onGround = frame !== 10 && frame !== 11;
+        boss.position = { ...origin, x: writes.get(boss.frame + 1) ?? boss.position.x + 0.07 };
+        step('Z_MargitStaff3021', 3_021, frame);
+
+        if (frame >= 15) {
+            assert.equal(boss.position.x, origin.x);
+        }
+    }
+});
+
+test('a delayed retreat plants at the last supported step, not the earlier actor snapshot', async (t) => {
+    const { step, boss } = volley(t, 3.84);
+    const origin = boss.position;
+    const writes = new Map();
+
+    boss.behaviour = 'Strafe';
+    t.mock.method(actors, 'setPosition', (actor, point) => {
+        if (actor === boss.actor) {
+            writes.set(boss.frame + 3, point);
+        }
+
+        return true;
+    });
+
+    for (let frame = 5; frame <= 26; frame++) {
+        if (frame > 5) {
+            boss.position = writes.get(boss.frame + 1) ?? { ...boss.position, x: boss.position.x + 0.05 };
+        }
+
+        step('Z_MargitThrow', 3_017, frame);
+        await setImmediate();
+    }
+
+    assert.ok(Math.abs(origin.z - boss.position.z - 1.96) < 0.01);
+    assert.ok(Math.abs(origin.x - boss.position.x) < 0.01);
 });
 
 test('the resumed running stride still brakes at the arena edge', (t) => {
@@ -1315,6 +1417,107 @@ test('a wrong selector clock cannot hold the donor past the blend', (t) => {
     assert.deepEqual(cues, []);
 });
 
+for (const loss of ['conflicting clock', 'slot', 'death', 'missing hand', 'refused play']) {
+    test(`an unconfirmed dagger handoff cannot keep a floating grip after ${loss}`, (t) => {
+        const { step, target, boss } = staffOpener(t, 3_014, 2.3);
+
+        target.z = boss.position.z + 5.34;
+        step('WeaponAttack', 3_014, 44);
+        heldWeapon('Dagger');
+
+        if (loss === 'refused play') {
+            t.mock.method(actors, 'play', () => false);
+        }
+
+        step('');
+
+        if (loss === 'missing hand') {
+            const pose = actors.pose;
+
+            t.mock.method(actors, 'pose', () => pose().filter((bone) => bone.name !== 'L_Dagger'));
+        }
+
+        boss.life = loss === 'death' ? 0 : 30;
+        step(loss === 'slot' ? 'BackStep' : 'WeaponAttack', loss === 'conflicting clock' ? 3_030 : 0, 5);
+        assert.equal(shapes.size, 0);
+    });
+}
+
+test('a conflicting private clock during a long blend invalidates the old visual candidate', (t) => {
+    const { step, run } = attempt(t, 2.3);
+
+    run.phase = 2;
+    step();
+
+    for (let frame = 0; frame < 10; frame++) {
+        step('WeaponAttack');
+    }
+
+    step('WeaponAttack', 3_014, 11);
+    step('WeaponAttack', 3_030, 14);
+    assert.equal(shapes.size, 0);
+});
+
+for (const loss of ['mask', 'clock', 'slot', 'rewind', 'gap', 'death']) {
+    test(`a delayed replacement shows the confirmed sword but cannot keep it after ${loss}`, (t) => {
+        const { step, run, boss } = attempt(t, 2.3);
+
+        run.phase = 2;
+        assert.equal(step()[0].replace, 'Z_MargitSword3030');
+
+        for (let frame = 0; frame < 19; frame++) {
+            const rules = step('WeaponAttack');
+
+            if (frame >= 6) {
+                assert.ok(!rules.some((rule) => rule.cancel), 'the blend cannot pin the donor');
+            }
+
+            assert.equal(shapes.size, 0);
+        }
+
+        step('WeaponAttack', 3_030, 14.11);
+        const strokes = heldWeapon('Sword');
+
+        step('WeaponAttack', 3_030, 22.04);
+        assert.deepEqual(heldWeapon('Sword'), strokes);
+        assert.deepEqual(recoils, [], 'visual recovery cannot create a continuation');
+        assert.deepEqual(cues, []);
+        boss.frame += loss === 'gap' ? 1 : 0;
+        boss.life = loss === 'death' ? 0 : 19;
+        const frame = { mask: 58, rewind: 15 }[loss] ?? 23;
+
+        step(loss === 'slot' ? 'BackStep' : 'WeaponAttack', loss === 'clock' ? 3_014 : 3_030, frame);
+        assert.equal(shapes.size, 0);
+        step('WeaponAttack', 3_030, 24);
+        assert.equal(shapes.size, 0);
+    });
+}
+
+test('a dagger follows the hand across the empty slot and incoming 3015 blend without replaying 3014', (t) => {
+    const { step, target, boss, hand } = staffOpener(t, 3_014, 2.3);
+
+    target.z = boss.position.z + 5.34;
+    step('WeaponAttack', 3_014, 43);
+    step('WeaponAttack', 3_014, 44);
+    const [stroke] = heldWeapon('Dagger');
+
+    for (const name of ['', 'WeaponAttack', 'WeaponAttack', 'WeaponAttack']) {
+        const x = stroke.from.x;
+
+        hand.translation.x += 0.1;
+        step(name);
+        assert.equal(heldWeapon('Dagger')[0], stroke);
+        assert.ok(stroke.from.x > x);
+        assert.equal(cues.at(-1).action, 3_014);
+    }
+
+    step('WeaponAttack', 3_015, 4.14);
+    assert.equal(heldWeapon('Dagger')[0], stroke);
+    assert.deepEqual(cues.at(-1), { action: 3_015, previous: -1, frame: 4.14 });
+    step('WeaponAttack', 3_015, 16);
+    assert.equal(shapes.size, 0);
+});
+
 test('a tight rear punish catches the next turn or idle, never the jump or its live landing', (t) => {
     const { boss, step, target } = attempt(t, 2);
 
@@ -1459,6 +1662,60 @@ for (const outcome of ['Turn', 'Tail', 'Run', 'Die', 'JumpAttack_St']) {
         assert.deepEqual(recoils.slice(1), owed ? [[boss.actor, 0, 'QuickTurn']] : []);
     });
 }
+
+test('the staff landing keeps one foothold across two-tick floor gaps without overriding a real drop', async (t) => {
+    const { boss, step } = attempt(t, 7.8, 0.2);
+    const command = 'Z_MargitStaff3029';
+
+    step('BackStep');
+    step('Wait');
+    step(command, 3_029, 12);
+    await setImmediate();
+    step(command, 3_029, 15);
+    step(command, 3_029, 52);
+    step(command, 3_029, 55);
+    assert.equal(staffMarks.length, 1);
+    const landed = boss.position;
+
+    boss.behaviour = 'Run';
+    const hold = t.mock.method(actors, 'setPosition');
+
+    for (let frame = 58; frame < 93; frame++) {
+        const tick = (frame - 58) % 7;
+
+        boss.onGround = tick < 5;
+        boss.position = { ...landed, z: landed.z + (frame === 58 ? 0 : (tick + 1) * 0.03) };
+        const count = hold.mock.callCount();
+
+        step(command, 3_029, frame);
+        assert.equal(hold.mock.callCount(), count + Number(boss.onGround));
+
+        if (boss.onGround) {
+            assert.deepEqual(boss.position, landed);
+        }
+    }
+
+    boss.onGround = true;
+    const moved = { ...landed, z: landed.z + 0.2, y: landed.y - 0.16 };
+
+    boss.position = moved;
+    step(command, 3_029, 93);
+    assert.deepEqual(boss.position, moved);
+    assert.equal(staffMarks.length, 1);
+});
+
+test('a redirected Strafe cannot replay the height of a later uphill step at the planted foot', (t) => {
+    const { boss, step } = staffOpener(t, 3_021, 3.8);
+    const origin = boss.position;
+
+    boss.behaviour = 'Strafe';
+    boss.position = { ...origin, x: origin.x + 0.05, y: origin.y + 0.003 };
+    step('Z_MargitStaff3021', 3_021, 49);
+    assert.deepEqual(boss.position, origin);
+    boss.position = { ...origin, x: origin.x + 1 };
+    step('Z_MargitStaff3021', 3_021, 50);
+    assert.equal(boss.position.x, origin.x + 1);
+});
 
 test('a fresh midrange staff leap hangs above its committed mark and recovers on the ground', async (t) => {
     const { boss, step, target } = attempt(t, 7.8, 0.2);
@@ -1611,7 +1868,7 @@ test('the 4.18 m volley queues 3005 on f26 and the standing hammer on f51 withou
 
     for (const held of [step('WeaponAttack', 3_017, 26), step('WeaponAttack', 3_017, 27), step('Z_MargitStaff3005', 3_017, 28)]) {
         assert.ok(held.some((rule) => rule.name === 'Walk' && rule.cancel));
-        assert.ok(!held.some((rule) => rule.replace || /BackStep|JumpAttack|Damage|Die/.test(rule.name)));
+        assert.ok(!held.some((rule) => rule.replace || unsafeInterrupt(rule)));
     }
 
     assert.deepEqual(recoils, [[boss.actor, 0, 'Z_MargitStaff3005']]);
@@ -1773,7 +2030,7 @@ for (const [parent, cue, range, child] of [[3_006, 52, 3.84, 3_007], [3_011, 34,
 
             stride = rules.find((rule) => rule.name === 'Walk')?.replace;
             assert.equal(stride, `Z_MargitStaff${child}`);
-            assert.ok(!rules.some((rule) => /Damage|Repel|BackStep|JumpAttack|Die/.test(rule.name)));
+            assert.ok(!rules.some((rule) => rule.name === 'Repel' || unsafeInterrupt(rule)));
             assert.equal(cues.at(-1).frame, frame);
         }
 
@@ -1892,6 +2149,38 @@ test('an expired cane recovery waits for support when the player is out of reach
     step('');
     assert.equal(release.mock.callCount(), 1);
     assert.deepEqual(recoils.map((entry) => entry[2]), ['Walk', 'NoGuardWait']);
+});
+
+for (const [x, z, expected] of [[4.13e-8, 4.52e-10, 'NoGuardWait'], [0, -0.2, 'Walk']]) {
+    test(`a BasicAttack donor at (${x}, ${z}) m/s recovers into ${expected}`, (t) => {
+        const { step, boss } = staffOpener(t, 3_000, 3);
+
+        boss.behaviour = 'BasicAttack';
+        boss.life = 35;
+        boss.velocity = { x, y: 0.08, z };
+        step('Z_MargitStaff3000', 3_000, 72);
+        assert.deepEqual(recoils, [[boss.actor, 0, expected]]);
+    });
+}
+
+test('an immobile attack donor plants through recovery and releases on the original clock', (t) => {
+    const { step, boss, target } = staffOpener(t, 3_000, 3);
+    const release = t.mock.method(actors, 'stopAnimation', () => true);
+
+    boss.behaviour = 'ConsecutiveAttack';
+    boss.life = 35;
+    boss.velocity = { x: 0, y: 0, z: 0 };
+    step('Z_MargitStaff3000', 3_000, 72);
+    assert.deepEqual(recoils, [[boss.actor, 0, 'NoGuardWait']]);
+    target.y += 1;
+
+    for (let tick = 1; tick < 12; tick++) {
+        step('NoGuardWait');
+    }
+
+    assert.equal(release.mock.callCount(), 0);
+    step('NoGuardWait');
+    assert.equal(release.mock.callCount(), 1);
 });
 
 test('an expired staff reservation still releases its recovery Walk and fills a delayed vacancy only once', (t) => {
@@ -2306,7 +2595,7 @@ for (const [outcome, expected] of [
                     assert.ok(rules.some((rule) => rule.name === name && rule.cancel));
                 }
 
-                assert.ok(!rules.some((rule) => /Damage|Repel|BackStep|JumpAttack|Die/.test(rule.name)));
+                assert.ok(!rules.some((rule) => rule.name === 'Repel' || unsafeInterrupt(rule)));
             }
 
             step('WeaponAttack', 3_038, 33);
@@ -4077,7 +4366,7 @@ for (const behaviour of ['BasicAttack', 'ConsecutiveAttack', 'Wait']) {
 
         for (const held of [step(), step(), step('WeaponAttack', 3_025, 85)]) {
             assert.ok(held.some((rule) => rule.name === 'Walk' && rule.cancel));
-            assert.ok(!held.some((rule) => rule.replace || /BackStep|JumpAttack|Damage|Die|Intimidation/.test(rule.name)));
+            assert.ok(!held.some((rule) => rule.replace || rule.name === 'Intimidation' || unsafeInterrupt(rule)));
         }
 
         assert.deepEqual(recoils.slice(1), [[boss.actor, 0, hammer]]);
@@ -4219,6 +4508,39 @@ test('a 3025 already playing at the threshold cannot claim the recovery Walk', (
     assert.equal(play.mock.callCount(), 0);
 });
 
+test('a guarded plunge can finish naturally on a slope and use the first safe sustained strafe for the hammer', (t) => {
+    const { step, controller, boss, target, run } = attempt(t, 2.78);
+    const lead = 'Z_MargitStaff3025';
+
+    controller.phaseTwo();
+    step();
+    step(lead, 3_025, 5);
+    step(lead, 3_025, 28);
+    controller.guarded({ type: 'Player', reaction: 'held', frame: boss.frame, sourceKey: boss.key, ownerKey: boss.key });
+    boss.behaviour = 'InterruptRepelled';
+    target.z = boss.position.z + 3.7;
+    target.y -= 0.92;
+
+    for (const frame of [68, 83, 84, 85, 90, 91]) {
+        step(lead, 3_025, frame);
+    }
+
+    step();
+    boss.behaviour = 'Strafe';
+    step();
+    assert.deepEqual(recoils, []);
+    target.y += 0.18;
+    assert.equal(step()[0].replace, 'Z_MargitHammer3026');
+    assert.deepEqual(recoils, []);
+    step();
+    step();
+    assert.deepEqual(recoils, [[boss.actor, 0, 'Z_MargitHammer3026']]);
+    step('WeaponAttack', 3_026, 5);
+    assert.equal(run.phase, 1);
+    step('WeaponAttack', 3_026, 13);
+    assert.equal(run.phase, 2);
+});
+
 test('a missed f68 link recovers through Walk without a generic kick or a repeated play', (t) => {
     const { step, controller, boss, target } = attempt(t, 2.5);
     const stop = t.mock.method(actors, 'stopAnimation');
@@ -4347,19 +4669,21 @@ test('a phase-two sword is offered on a grounded opener and withdraws at its own
     assert.equal(cues.at(-1).frame, 58);
 });
 
-test('a lethal slam transfers only the inert hammer to the frozen pose', (t) => {
+test('a lethal slam releases the weapon when the boss resumes moving', async (t) => {
     const { step, run, controller, target } = attempt(t, 3.2, hammerRoll);
 
     run.phase = 2;
     target.z += 2;
     assert.equal(step()[0].replace, 'Z_MargitHammer3027');
+    step('Z_MargitHammer3027', 3_027, 10);
+    await setImmediate();
+    step('Z_MargitHammer3027', 3_027, 15);
     step('Z_MargitHammer3027', 3_027, 50);
     step('Z_MargitHammer3027', 3_027, 58);
-    const held = controller.onPlayerDeath();
-
+    heldWeapon('Hammer');
+    controller.onPlayerDeath();
     controller.clear();
-    assert.deepEqual([...shapes], [held]);
-    held.release();
+    assert.equal(impacts.length, 1);
     assert.equal(shapes.size, 0);
     impacts.length = 0;
 });

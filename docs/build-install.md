@@ -78,9 +78,13 @@ The installer checks the selected files, creates the HUD, effects and cue sounds
 
 ## Update or remove
 
-**From `22586aa` (also 0.5.0):** [rebuild the private overlay](private-inputs.md#on-the-new-pc) with the current tools. Use the preserved pre-motion transfer as input and a new folder as output. The old upgraded overlay is neither a valid input to the motion tool nor a current installation source.
+**Updating from an earlier 0.5.0 build?** `a4f186b` shipped the previous combat changes. `05340bc` added measurement tools and `bee426c` added development checks and research. Neither changed the playable encounter or its animation banks. The version number alone cannot tell you whether your overlay includes the new footwork.
+
+For those builds or earlier ones, [rebuild the private overlay](private-inputs.md#on-the-new-pc) from the original pre-motion transfer into a new folder. Do not use an old upgraded overlay as input, even if you already replaced the `22586aa` boss pack.
 
 Disable the mod and close the game first. For an update, back up the profile and repeat the private installation with the matching new inputs and the same profile. Identical files are retained. A source-only install cannot replace a private one. If you changed installed files or the receipt is missing, move the folder aside after backing it up; do not bypass the ownership check.
+
+When you enable the update, Longshot asks for an additional `camera.write` grant. [Review how the encounter uses the camera](play-troubleshooting.md) before granting it. The installer does not approve the request for you.
 
 ```powershell
 python tools/install.py remove --profile $profileDir

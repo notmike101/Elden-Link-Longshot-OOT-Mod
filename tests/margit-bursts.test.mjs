@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { margitCenter } from '../encounter/src/duel.ts';
-import { game, host, loadEntry, save, shapes, tick } from './entry-host.mjs';
+import { game, host, link, loadEntry, save, shapes, tick } from './entry-host.mjs';
 
 await loadEntry('../encounter/src/margit-vfx.ts');
 const { clearFlare, clearImpact, hammerImpact, rise, staffImpact } = await import('../encounter/src/margit-vfx.ts');
@@ -38,6 +38,25 @@ test('the staff landing kicks up local grit without the hammer shockwave', async
     assert.ok([...shapes].every((s) => !/surge|fracture|crown/.test(s.model)));
     await tick(48);
     assert.equal(shapes.size, 0);
+});
+
+test('debris clears the view from the eye to Link without erasing the rest of the burst', async (t) => {
+    const before = link.position;
+
+    t.after(() => {
+        link.position = before;
+        delete host.eye;
+        clearImpact();
+    });
+    link.position = margitCenter;
+    host.eye = { ...margitCenter, z: margitCenter.z + 4, y: margitCenter.y + 1.5 };
+    hammerImpact(margitCenter);
+    await tick(14);
+    const rocks = [...shapes].filter((s) => s.model === 'art/talus.glb');
+    const front = rocks.find((s) => s.point.x === margitCenter.x && s.point.z > margitCenter.z);
+
+    assert.ok(front.color?.endsWith('00'));
+    assert.ok(rocks.some((s) => !s.color?.endsWith('00') && s.point.z < margitCenter.z));
 });
 
 test('the impact begins on the frozen mark, expands in active time and clears on expiry or cancellation', async () => {

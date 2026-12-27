@@ -1,7 +1,9 @@
 import type { Model, Subscription, WorldShape } from 'longshot';
+import camera from 'longshot/camera';
 import game from 'longshot/game';
 import { model, world } from 'longshot/gfx';
 import log from 'longshot/log';
+import player from 'longshot/player';
 import { save } from 'longshot/storage';
 import type { Point } from './duel.ts';
 import { fade, propsReady } from './effects.ts';
@@ -179,6 +181,28 @@ function staffImpact(point: Point) {
 }
 
 /**
+ * Thin rock clusters in the sight line to Link, including the first frame of impact.
+ *
+ * @param point - Horizontal centre of the cluster.
+ * @param eye - Current camera position.
+ * @param link - Link's feet, when available.
+ * @returns Visibility outside the capsule between Link and the eye.
+ */
+function visibility(point: Point, eye?: Point, link?: Point): number {
+    if (!eye || !link) {
+        return 1;
+    }
+
+    const dx = eye.x - link.x;
+    const dz = eye.z - link.z;
+    const x = point.x - link.x;
+    const z = point.z - link.z;
+    const t = Math.min(1, Math.max(0, (x * dx + z * dz) / Math.max(0.01, dx * dx + dz * dz)));
+
+    return Math.min(1, Math.max(0, (Math.hypot(x - dx * t, z - dz * t) - 0.65) / 0.8));
+}
+
+/**
  * Animate a single contact on the committed terrain mark.
  *
  * @param point - Contact origin.
@@ -222,6 +246,8 @@ function impact(point: Point, size: number, speed: number, staff: boolean) {
     const plume = { ...ground };
     // Keep the center clear for the contact flash, then send the fragments to the same rim.
     const liftOff = 0.21;
+    let eye = camera.state()?.position;
+    let link = player.state()?.position;
     const stones = Array.from({ length: full ? 9 : 4 }, (_, i) => {
         const yaw = i * 137.5;
         const angle = yaw * Math.PI / 180;
@@ -229,9 +255,14 @@ function impact(point: Point, size: number, speed: number, staff: boolean) {
         const x = reach * Math.sin(angle);
         const z = reach * Math.cos(angle);
         const position = { x: ground.x + liftOff * x, y: ground.y, z: ground.z + liftOff * z };
+        const shape = draw('talus', 0.42 + i % 4 * 0.21, yaw, position);
+
+        if (shape) {
+            fade(shape, visibility(position, eye, link));
+        }
 
         return {
-            shape: draw('talus', 0.48 + i % 4 * 0.31, yaw, position), yaw,
+            shape, yaw,
             x, z, life: 0.45 + i % 7 * 0.082, position,
         };
     });
@@ -292,6 +323,9 @@ function impact(point: Point, size: number, speed: number, staff: boolean) {
             fade(embers, 1 - t * t);
         }
 
+        eye = camera.state()?.position;
+        link = player.state()?.position;
+
         for (const { shape, position, life, yaw, x, z } of stones) {
             if (!shape || age - dt >= life) {
                 continue;
@@ -305,10 +339,7 @@ function impact(point: Point, size: number, speed: number, staff: boolean) {
             position.y = ground.y + size * 11 * life * life * t * (1 - t);
             shape.moveTo(position);
             shape.setRotation({ yaw, pitch: 470 * t, roll: yaw - t * 230 });
-
-            if (t > 0.7) {
-                fade(shape, (1 - t) / 0.3);
-            }
+            fade(shape, visibility(position, eye, link) * Math.min(1, (1 - t) / 0.3));
         }
     }));
 

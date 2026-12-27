@@ -11,6 +11,7 @@ import { api, host, loadEntry, game, actors, caps, dealt, dealtDamage, link, liv
  */
 api.longshot.has = (feature) => (feature === 'actors.info.target' && !host.noTargets)
     || (feature === 'game.flags.text' && !!game.flags)
+    || (host.camera && ['camera.state', 'camera.override', 'input.pointer.capture'].includes(feature))
     || (host.combat && ['actors.pose', 'actors.setAnimVar', 'actors.setAnimationRules', 'actors.clearAnimationRules'].includes(feature))
     || (host.pose && ['actors.play', 'actors.setAnimationRules', 'actors.clearAnimationRules'].includes(feature));
 const terrain = api['longshot/world'].ray;
@@ -184,6 +185,248 @@ test('Margit: invitation hold is separate from native health and resets if Link 
     assert.equal(hud.life, 0);
     reset();
 });
+
+test('Margit: an off-screen summon is framed once and manual look takes priority through the intro', async (t) => {
+    reset();
+    host.map = 'HyruleField_Adult';
+    const view = cameraScene(t);
+
+    await invite();
+    assert.equal(view.grabs, 1);
+    assert.ok(view.position.x > p.x && view.target.x < p.x, 'Link and Margit share the shot');
+    view.stick.x = 0.8;
+    await tick(1);
+    assert.equal(view.releases, 1);
+    view.stick.x = 0;
+    await tick(20);
+    assert.equal(view.grabs, 1);
+    assert.equal(live.size, 1);
+});
+
+test('Margit: a mouse move immediately returns a keyboard user’s view and never steals it back mid-intro', async (t) => {
+    reset();
+    host.map = 'HyruleField_Adult';
+    const view = cameraScene(t);
+
+    await invite();
+    assert.equal(view.grabs, 1);
+    view.mouse({ dx: 1, dy: 0 });
+    assert.equal(view.releases, 1);
+    assert.equal(view.mouse, null);
+    assert.equal(view.captures, 0);
+    await tick(12);
+    assert.equal(view.grabs, 1);
+});
+
+test('Margit: the entrance eases back to the native view before the approach', async (t) => {
+    reset();
+    host.map = 'HyruleField_Adult';
+    const view = cameraScene(t);
+    const eye = view.position;
+
+    await invite();
+    assert.ok(view.position.x > p.x + 3);
+    let previous = view.position;
+
+    for (let frame = 0; frame < 48; frame++) {
+        await tick(1);
+        assert.ok(Math.hypot(previous.x - view.position.x, previous.z - view.position.z) < 0.75, 'no single-frame swing');
+        previous = view.position;
+    }
+
+    assert.equal(view.releases, 1);
+    assert.ok(Math.hypot(eye.x - previous.x, eye.z - previous.z) < 0.15);
+    assert.equal(view.grabs, 1);
+});
+
+test('Margit: a held lock bridges three missing target samples but never a sustained loss', async (t) => {
+    const { boss } = await start(t);
+    const view = cameraScene(t);
+
+    host.target = boss;
+    view.position.y = p.y + 0.5;
+    await tick(6);
+    host.target = null;
+    await tick(3);
+    assert.equal(view.releases, 0);
+    host.target = boss;
+    await tick(1);
+    assert.equal(view.grabs, 1);
+    host.target = null;
+    await tick(4);
+    assert.equal(view.releases, 1);
+});
+
+test('Margit: manual unlock or retarget cancels the lift without grace', async (t) => {
+    const { boss } = await start(t);
+    const view = cameraScene(t);
+
+    for (const other of [null, { key: 'other' }]) {
+        host.zl = true;
+        host.target = boss;
+        view.position.y = p.y + 0.5;
+        await tick(4);
+        assert.equal(view.grabs, view.releases + 1);
+        host.zl = !!other;
+        host.target = other;
+        await tick(1);
+        assert.equal(view.grabs, view.releases);
+    }
+});
+
+test('Margit: a low lock correction gives the camera back without chasing override feedback', async (t) => {
+    const { boss } = await start(t);
+    const view = cameraScene(t);
+
+    host.target = boss;
+    view.position.y = p.y + 0.5;
+    await tick(95);
+    assert.equal(view.grabs, 1);
+    assert.equal(view.releases, 1, 'a low-eye correction must end even while ZL stays held');
+    assert.equal(view.captures, 0);
+    view.position.y = p.y + 2;
+    await tick(2);
+    view.position.y = p.y + 0.25;
+    await tick(3);
+    assert.equal(view.grabs, 2, 'a new dip can trigger after the native view recovers');
+    game.mapLoading.fire();
+    assert.equal(view.releases, 2);
+});
+
+test('Margit: a lift preserves both native shoulder angles through close guard contact', async (t) => {
+    const { boss } = await start(t);
+    const view = cameraScene(t);
+
+    host.target = boss;
+    boss.position = at(13);
+
+    for (const side of [-1, 1]) {
+        const eye = { x: p.x + 3.35, y: p.y + 0.75, z: p.z + side * 1.29 };
+
+        view.position = eye;
+        await tick(30);
+        assert.ok(view.position.y > p.y + 1.6);
+        await tick(61);
+        assert.equal(view.grabs, view.releases);
+        assert.ok(Math.hypot(view.position.x - eye.x, view.position.z - eye.z) < 0.35,
+            'hand back on the original side of Link, not the centre line');
+        view.position.y = p.y + 2;
+        await tick(2);
+    }
+});
+
+test('Margit: a low lock follows the current boss only and releases on pause or death', async (t) => {
+    const { boss } = await start(t);
+    const view = cameraScene(t);
+
+    view.position.y = p.y + 0.3;
+    host.target = { key: 'other' };
+    await tick(2);
+    host.target = boss;
+    view.external = true;
+    await tick(2);
+    assert.equal(view.grabs, 0);
+    view.external = false;
+    host.target = null;
+    await tick(1);
+    host.target = boss;
+    await tick(30);
+    assert.ok(view.position.y > p.y + 1.4);
+    assert.equal(view.grabs, 1);
+    assert.equal(view.releases, 0);
+    const eye = view.position;
+    const aim = view.target;
+
+    boss.position = { x: p.x + 0.25, y: p.y + 4, z: p.z };
+    await tick(1);
+    assert.equal(view.releases, 0, 'passing through Link must not snap the view back');
+    assert.ok(Math.hypot(eye.x - view.position.x, eye.y - view.position.y, eye.z - view.position.z) < 0.45);
+    const previous = Math.atan2(aim.x - eye.x, aim.z - eye.z);
+    const current = Math.atan2(view.target.x - view.position.x, view.target.z - view.position.z);
+
+    assert.ok(Math.cos(current - previous) > 0.995, 'bound the turn when Margit crosses over Link');
+    boss.position = center;
+    host.mode = 'paused';
+    await tick(1);
+    assert.equal(view.releases, 1);
+    host.mode = 'play';
+    view.position.y = p.y + 0.5;
+    await tick(1);
+    assert.equal(view.grabs, 2);
+    actors.died.fire(boss);
+    assert.equal(view.releases, 2, 'give back the view before the death sequence');
+    assert.equal(view.captures, 0);
+    assert.equal(view.mouse, null);
+    await tick(2);
+    assert.equal(view.grabs, 2);
+});
+
+/**
+ * Model an eye that reports the last overridden pose back to the mod.
+ *
+ * @param {import('node:test').TestContext} t - Scope for the host callbacks.
+ * @returns {object} Rig observations and live right stick.
+ */
+function cameraScene(t) {
+    const camera = api['longshot/camera'].default;
+    const view = {
+        position: { ...p, y: p.y + 2, z: p.z - 4 }, target: { ...p, y: p.y + 1.4 },
+        external: false, grabs: 0, releases: 0, captures: 0, mouse: null, stick: { x: 0, y: 0 },
+    };
+
+    host.camera = true;
+    t.mock.method(api['longshot/input'].pad, 'state', () => ({
+        connected: true, device: 'keyboard', buttons: { zl: host.zl }, left: { x: 0, y: 0 }, right: view.stick,
+    }));
+    const { pointer } = api['longshot/input'];
+
+    pointer.capture = t.mock.fn(() => {
+        view.captures++;
+
+        return {
+            moved: {
+                on: t.mock.fn((listener) => {
+                    view.mouse = listener;
+
+                    return {
+                        off: t.mock.fn(() => {
+                            view.mouse = null;
+                        }),
+                    };
+                }),
+            },
+            release: t.mock.fn(() => {
+                view.captures--;
+            }),
+        };
+    });
+    t.mock.method(camera, 'state', () => ({
+        position: view.position, target: view.target, overridden: view.external || view.grabs !== view.releases, fov: 50,
+    }));
+    camera.override = t.mock.fn(() => {
+        view.grabs++;
+
+        return {
+            setPosition: t.mock.fn((eye) => {
+                view.position = eye;
+            }),
+            setTarget: t.mock.fn((target) => {
+                view.target = target;
+            }),
+            release: t.mock.fn(() => {
+                view.releases++;
+            }),
+        };
+    });
+    t.after(() => {
+        delete pointer.capture;
+        reset();
+        delete host.camera;
+        delete camera.override;
+    });
+
+    return view;
+}
 
 test('Margit: entry capacity scales native life, blows and daggers once, even when wounded', async (t) => {
     t.after(() => {
@@ -563,7 +806,8 @@ for (const exit of ['loss', 'win', 'withdrawal']) {
         await tick(1);
         assert.equal(run.threat, undefined);
         assert.equal(dealt.size, 0);
-        assert.ok(oldShapes.every((shape) => !shapes.has(shape)));
+        assert.deepEqual(oldShapes.filter((shape) => shapes.has(shape)),
+            exit === 'loss' ? oldShapes.filter((shape) => shape.model === 'art/veil.glb') : []);
         link.life = 12;
         await tick(250);
         assert.equal(live.size, 0);
@@ -1004,7 +1248,7 @@ for (const order of ['before', 'after']) {
 for (const cleared of [false, true]) {
     const attempt = cleared ? 'rematch' : 'first attempt';
 
-    test(`Margit ${attempt}: lethal event holds the disarmed boss through Game Over without a Link snapshot`, async (t) => {
+    test(`Margit ${attempt}: loss fades the last health reading during Game Over without a Link snapshot`, async (t) => {
         const { boss, check } = await start(t, cleared);
         const removed = [];
         const logs = [];
@@ -1023,7 +1267,7 @@ for (const cleared of [false, true]) {
         actors.died.fire(death);
         actors.damaged.fire({ ...death, life: 0, sourceKey: boss.key, ownerKey: boss.key });
         assert.deepEqual(removed, []);
-        assert.deepEqual(hold.mock.calls.at(-1).arguments, [boss.actor, true]);
+        assert.equal(hold.mock.callCount(), 0);
         host.mode = 'movie';
         const player = api['longshot/player'].default;
         const state = t.mock.method(player, 'state', () => null);
@@ -1031,14 +1275,26 @@ for (const cleared of [false, true]) {
 
         await tick(1);
         check('PlayerDefeated', [loss]);
-        assert.equal(shapes.size, 0);
-        assert.equal(api['./hud.tsx'].hud.title, '');
+        const mist = [...shapes].find((shape) => shape.model === 'art/veil.glb');
+        const opacity = Number.parseInt(mist.color.slice(-2), 16);
+
+        assert.ok(opacity > 0);
+        await tick(12);
+        const fading = Number.parseInt(mist.color.slice(-2), 16);
+
+        assert.ok(fading > 0 && fading < opacity, 'the wall fades during the movie');
+        const { hud } = api['./hud.tsx'];
+
+        assert.equal(hud.life, boss.life);
+        assert.ok(hud.opacity > 0 && hud.opacity < 1, 'the health bar fades before unmount');
         actors.died.fire(death);
         game.update.fire({ dt: 4 });
+        assert.equal(hud.title, '');
+        assert.equal(shapes.size, 0);
         assert.deepEqual(removed, []);
         host.playing = null;
         await tick(1);
-        assert.deepEqual(hold.mock.calls.at(-1).arguments, [boss.actor, true]);
+        assert.equal(hold.mock.callCount(), 0);
         assert.deepEqual(removed, []);
         assert.deepEqual(logs.filter((s) => s.startsWith('trial ')), ['trial lost']);
         state.mock.restore();
@@ -1049,7 +1305,7 @@ for (const cleared of [false, true]) {
         check('PlayerDefeated', [loss]);
         link.life = 12;
         await tick(1);
-        assert.deepEqual(hold.mock.calls.at(-1).arguments, [boss.actor, false]);
+        assert.equal(hold.mock.callCount(), 0);
         assert.deepEqual(removed, [boss.key]);
         assert.equal(live.delete(boss.key), true);
         check(cleared ? 'Completed' : 'Available', [loss]);
@@ -1284,7 +1540,7 @@ test('Margit: zero HP disarms live and pending weapons before a later confirmed 
     assert.equal(trail.clears, 1);
 });
 
-test('Margit: a lethal event holds the current attack without requesting another pose and releases on revival', async (t) => {
+test('Margit: loss lets a moving attack finish naturally and releases the boss on revival', async (t) => {
     const { boss, check } = await start(t);
     const hold = t.mock.method(actors, 'freeze');
 
@@ -1298,17 +1554,18 @@ test('Margit: a lethal event holds the current attack without requesting another
         delete actors.clearAnimationRules;
         delete actors.play;
     });
+    boss.velocity.x = 1.4;
     link.life = 0;
     actors.died.fire({ key: link.key, type: 'Player', frame: game.state().frame });
     await tick(1);
     check('PlayerDefeated', [loss]);
     assert.equal(actors.play.mock.callCount(), 0);
     assert.equal(actors.setAnimationRules.mock.callCount(), 0);
-    assert.deepEqual(hold.mock.calls.map((call) => call.arguments), [[boss.actor, true]]);
+    assert.equal(hold.mock.callCount(), 0);
     assert.ok(live.has(boss.key));
     link.life = 12;
     await tick(1);
-    assert.deepEqual(hold.mock.calls.at(-1).arguments, [boss.actor, false]);
+    assert.equal(hold.mock.callCount(), 0);
     assert.ok(!live.has(boss.key));
     check('Available', [loss]);
 
@@ -1318,11 +1575,11 @@ test('Margit: a lethal event holds the current attack without requesting another
     actors.died.fire({ key: link.key, type: 'Player', frame: game.state().frame });
     await tick(1);
     assert.equal(actors.play.mock.callCount(), 0);
-    assert.deepEqual(hold.mock.calls.at(-1).arguments, [next.actor, true]);
+    assert.equal(hold.mock.callCount(), 0);
     assert.ok(live.has(next.key));
     link.life = 12;
     await tick(1);
-    assert.deepEqual(hold.mock.calls.at(-1).arguments, [next.actor, false]);
+    assert.equal(hold.mock.callCount(), 0);
     assert.ok(!live.has(next.key));
 });
 

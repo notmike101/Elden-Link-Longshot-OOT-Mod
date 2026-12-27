@@ -2,10 +2,11 @@ import type { AnimationRule } from 'longshot';
 import { bearing, distance } from './duel.ts';
 import type { Point } from './duel.ts';
 
+const jumpStartBlend = 14;
 /* Use command transitions, not held rates: preserve stride and contact clocks. The native
    backstep landing and recoil both interrupt large poses before the last blend has settled. */
 const blends = [
-    ['Walk', 12], ['Run', 8], ['JumpAttack_St', 8],
+    ['Walk', 12], ['Run', 8], ['JumpAttack_St', jumpStartBlend],
     ['JumpAttack_Lp', 3], ['JumpAttack', 1], ['BackStep', 6], ['BackStep_Ed', 5], ['GuardShock', 7],
     ['BigDamageBack', 9], ['Repel', 9],
 ] as const;
@@ -35,6 +36,7 @@ type Leap = {
     start: number; apex: number; touch: number; end: number; impact: number;
     height: number; reach: number; side: number;
 };
+export { jumpStartBlend };
 export const leaps: Partial<Record<number, Leap>> = {
     3_026: { start: 85, apex: 110, touch: 128, end: 128, impact: 129, height: 5.5, reach: 3.9, side: 0.95 },
     3_027: { start: 15, apex: 36, touch: 55, end: 57, impact: 58, height: 6.5, reach: 3.9, side: 0.95 },
@@ -190,7 +192,10 @@ export class Locomotion {
             const turn = turns[name];
 
             if (this.pivot?.name !== name) {
-                this.pivot = { name, start: heading, frame: 0, angle: delta < 0 ? -turn.degrees : turn.degrees };
+                // Recoil can request QuickTurn when the next strafe needs only a shallow correction.
+                const angle = Math.abs(delta) < turn.degrees / 2 ? delta : Math.sign(delta) * turn.degrees;
+
+                this.pivot = { name, start: heading, frame: 0, angle };
             }
 
             const pivot = this.pivot;

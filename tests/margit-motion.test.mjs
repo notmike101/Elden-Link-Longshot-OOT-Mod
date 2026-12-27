@@ -54,6 +54,22 @@ test('a far turn still trails the authored carrier instead of snapping', () => {
     assert.ok(elapsed < 2.5, 'the far turn must still complete');
 });
 
+test('a shallow strafe correction after recoil does not force a half turn', () => {
+    const motion = new Locomotion();
+    const mark = { ...origin, x: origin.x + 2, z: origin.z + 5 };
+    const facing = bearing(origin, mark);
+    let yaw = 0;
+
+    for (let i = 0; i < 90; i++) {
+        const next = motion.turn(yaw, origin, mark, 'QuickTurn', 1 / 60);
+
+        assert.ok(next >= yaw && next <= facing + 0.01, `overshot ${facing} with ${next}`);
+        yaw = next;
+    }
+
+    assert.ok(Math.abs(yaw - facing) < 0.01);
+});
+
 for (const [name, degrees, cancel, duration] of [['Turn', 90, 18, 35], ['QuickTurn', 180, 26, 40]]) {
     test(`${name} holds its direction across the rear seam and stops on the last step`, () => {
         for (const side of [-1, 1]) {

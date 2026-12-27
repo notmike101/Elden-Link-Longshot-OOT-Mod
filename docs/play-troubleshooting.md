@@ -4,6 +4,8 @@
 2. Review permissions. The encounter reads input, actors, equipment and map state. It registers actors, changes their movement and animation, manages damage rules, draws effects and a HUD, plays audio and stores progress per slot. It uses player-state writes to restore missing hearts on adult Field entry and after a successful summon, and to keep Link in the fog. It does not grant heart containers. It removes nearby Blue and Red Tektites during clearance and the fight. Normal respawn rules still apply.
 3. Restart after enabling the actor content. Use single-player, normal play mode and a connected controller. Enter Hyrule Field as adult Link. Both `HyruleField_Adult` and `HyruleField_Adult_WithLakeHyliaDrained` work; the water level does not need to change.
 
+**New permission on update: `camera.write`.** Longshot asks for this additional grant even if you approved the previous version. The mod can briefly frame Margit's entrance if he's out of view or lift a low camera while you're locked onto him. Move the right stick to take back control. During combat, releasing lock-on also returns the view to the game.
+
 ## Summon and rematch
 
 From the broken castle drawbridge head west and slightly south to the clearing north of the guidepost at X −100, Z 115. The centre is **X −90, Z 74**. From the east, walk west past X −74 at Z 74. The bottom prompt marks the 16 m summon area; there is no painted circle.
@@ -17,7 +19,8 @@ After **Margit defeated**, save normally. Return to the clearing, release ZL and
 - Crossing the health threshold reserves the phase change rather than cutting off a committed attack. The transition light follows the hammer wind-up. The voice and second theme start with the transformation, not simply when the health bar crosses the threshold.
 - A staff landing throws up a small burst of grit. The large ground wave belongs to the hammer. Dialogue stays above the score, which returns to combat volume gradually.
 - The updated private motion set changes the collapse. A confirmed clear records progress immediately; the empty bar gives way to the victory seal after the fall. The result line can finish after the body disappears. To skip, release and press ZL again.
-- If the installer reports a pre-motion file or the obsolete `22586aa` pack, [rebuild from the preserved pre-motion transfer](private-inputs.md#on-the-new-pc). Use a new output folder. Do not process the old upgraded overlay.
+- If Link falls, the boss HUD fades and Margit's victory line can play. The game controls the death movie and may hold Margit still during it.
+- The footwork update changes walking, retreat and attack animations. If you have an older overlay (through `bee426c`), [rebuild from the original pre-motion transfer](private-inputs.md#on-the-new-pc). Use a new folder, not an upgraded overlay, even if your copy already fixed the `22586aa` boss pack.
 
 ## Diagnose a problem
 
