@@ -35,7 +35,7 @@ QA_SOURCES = VIDEO_SOURCES | {
     'patches/rows-GameActorInfo.json': 'c2e155a0e8c1e5b06483a49510b17ad6807f8cec1c219d4abd86100de259167f',
     'src/margit-strike.ts': '94ac43cf769074374e3d25ab5c1a81bc1f27539d593ae7d365baae0693f153d4',
     'src/duel.ts': '8169185b437c418ca5ec419ea066895532eedd430d8701b46cb5ed81d66bdeea',
-    'src/main.ts': '85eef3fecf62d5b998c92199fba57285fe4baedccc1cf3171f1d00033055f263',
+    'src/main.ts': 'b85ac98b9a7380760c5caa219ce202cd6719470f70d63db8d69ad529c2fad169',
     'src/margit-audio.ts': 'f0000d6ca233a54083c9ac12406fe4d06bd8f70ac576f55a8330c5ddd9511736',
     'src/margit-combat.ts': '3b66af10a5ec3b66ab4e065892ff1591965c6df72fc5b0b518939e530cb83467',
     'src/margit-controller.ts': '961cd7f07a1f38929573be63984e7c040aa5a07bd7aed205aff1ff039a5741ab',

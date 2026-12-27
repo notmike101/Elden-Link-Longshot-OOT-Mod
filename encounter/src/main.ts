@@ -130,6 +130,7 @@ let victoryPose: { actor: Actor; weapon: WorldShape | undefined; frame: number }
 let deathElapsed: number | undefined;
 const resultHold = 4;
 let deathPoint: Point | undefined;
+let collapse: { actor: Actor; held: boolean } | undefined;
 let bossReturnElapsed = 0;
 let wait = 0;
 let hold = 0;
@@ -212,8 +213,19 @@ function endCombat() {
     perimeter.clear();
 }
 
+/** Restore the body slot before a skip, reload or transition out of Die. */
+function endCollapse() {
+    if (collapse?.held) {
+        actors.clearAnimRate(collapse.actor, { slot: 0 });
+    }
+
+    collapse = undefined;
+}
+
 /** Release only this attempt's victory pose and retire its native actor. */
 function removeOpponent() {
+    endCollapse();
+
     if (victoryPose) {
         actors.freeze(victoryPose.actor, false);
         victoryPose.weapon?.release();
@@ -1226,9 +1238,9 @@ function onDefeat() {
  *
  * @param run - Attempt that received the death event.
  * @param deadKey - Native actor key reported by that event.
- * @param [point] - Last available boss position, absent after despawn.
+ * @param [opponent] - Last available boss snapshot, absent after despawn.
  */
-function onVictory(run: Duel, deadKey: string, point?: Point) {
+function onVictory(run: Duel, deadKey: string, opponent?: ActorInfo) {
     if (run !== duel || deadKey !== key || slot !== 'ready' || !run.finish(true)) {
         return;
     }
@@ -1256,13 +1268,45 @@ function onVictory(run: Duel, deadKey: string, point?: Point) {
     if (boss.createController) {
         dialogue = playDeath();
         wait = resultHold;
-        deathPoint = point;
+        deathPoint = opponent?.position ?? undefined;
+        collapse = opponent && { actor: opponent.actor, held: false };
         // The death event is the lethal hit, not the end of the native collapse.
         banner(boss.title, hint, 0, attemptLife);
     } else {
         wait = Math.max(resultHold, score.cue('defeat'));
         banner('Watch broken', hint);
         sigil.caption({ ...stone, y: stone.y + 1.8 }, `Watch broken • ${hint}`);
+    }
+}
+
+/**
+ * Follow slot zero while the native collapse owns the body. The 100-step Die
+ * lasted 1.75 seconds at normal speed in the field, not 100 combat frames.
+ *
+ * @param dt - Elapsed playable seconds.
+ */
+function stepCollapse(dt: number) {
+    if (!collapse) {
+        return;
+    }
+
+    const body = actors.animation(collapse.actor)?.[0];
+
+    if (body?.name !== 'Die') {
+        if (collapse.held) {
+            // The host can retire the body before the animation ends.
+            wait = Math.min(wait, resultHold - 1.75);
+            endCollapse();
+        } else if (resultHold - wait >= 0.25) {
+            collapse = undefined;
+        }
+    } else if (collapse.held) {
+        // Extend only the fall, not the voice or the trailing gold and seal.
+        wait += dt * (1 - Math.max(0.44, Math.min(1, body.rate ?? 0.44)));
+    } else if (actors.setAnimRate(collapse.actor, 0, 0.44)) {
+        collapse.held = true;
+    } else {
+        collapse = undefined;
     }
 }
 
@@ -1548,6 +1592,7 @@ game.update.on(({ dt }) => {
         wait -= dt;
 
         if (boss.createController && duel.stage === 'BossDefeated') {
+            stepCollapse(dt);
             const age = resultHold - wait;
 
             if (age >= 1.85 && hud.max > 0) {
@@ -1647,7 +1692,7 @@ game.update.on(({ dt }) => {
     }
 
     if (pendingDeath) {
-        onVictory(pendingDeath.run, pendingDeath.key, a?.position ?? undefined);
+        onVictory(pendingDeath.run, pendingDeath.key, a);
 
         return;
     }

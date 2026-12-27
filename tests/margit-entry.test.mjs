@@ -294,9 +294,13 @@ for (const failure of ['rule', 'spawn', 'activation']) {
     });
 }
 
-test('Margit: the authored collapse runs unscaled while the clear waits for a death event', async (t) => {
+test('Margit: only a confirmed native Die slows, and the seal follows the fall rather than the hit', async (t) => {
     const { boss, check } = await start(t);
     const pace = t.mock.method(actors, 'setAnimRate');
+    const slot = { name: 'Damage', rate: 1 };
+    const { hud } = api['./hud.tsx'];
+
+    t.mock.method(actors, 'animation', () => [slot]);
 
     boss.life = 0;
     await tick(10);
@@ -308,6 +312,44 @@ test('Margit: the authored collapse runs unscaled while the clear waits for a de
     assert.equal(pace.mock.callCount(), 0);
     assert.ok(!rates.has(boss.actor));
     check('BossDefeated', [win], true);
+
+    slot.name = 'Die';
+    await tick(1);
+    assert.equal(pace.mock.callCount(), 1);
+    const [actor, body, rate] = pace.mock.calls[0].arguments;
+
+    assert.equal(actor, boss.actor);
+    assert.equal(body, 0);
+    assert.ok(rate > 0 && rate < 1);
+    slot.rate = rate;
+    await tick(100);
+    assert.ok(![...shapes].some((s) => s.model === 'art/cinders.glb'));
+    const duration = Math.ceil(100 / rate);
+
+    assert.ok(duration >= 210 && duration < 270, '100 native steps should occupy 3.5–4.5 seconds at 60 Hz');
+    await tick(duration - 100);
+    assert.ok(rates.has(boss.actor));
+    assert.ok([...shapes].some((s) => s.model === 'art/cinders.glb'));
+    assert.notEqual(hud.title, 'Margit defeated');
+    assert.equal(pace.mock.callCount(), 1);
+    slot.name = null;
+    await tick(16);
+    assert.ok(!rates.has(boss.actor));
+    assert.equal(hud.title, 'Margit defeated');
+    check('BossDefeated', [win], true);
+});
+
+test('Margit: a refused Die override keeps the normal-speed seal and rematch', async (t) => {
+    const { boss, check } = await start(t);
+
+    t.mock.method(actors, 'animation', () => [{ name: 'Die', rate: 1 }]);
+    t.mock.method(actors, 'setAnimRate', () => false);
+    actors.died.fire(boss);
+    await tick(126);
+    check('BossDefeated', [win], true);
+    assert.equal(api['./hud.tsx'].hud.title, 'Margit defeated');
+    await tick(120);
+    check('Completed', [win], true);
 });
 
 test('Margit: refill only on the first playable adult Field frame and each validated summon', async () => {
@@ -2414,9 +2456,11 @@ test('Margit: skipping defeat needs a new press and preserves completion before 
     const { boss, check } = await start(t);
 
     host.playing = win;
+    t.mock.method(actors, 'animation', () => [{ name: 'Die', rate: 1 }]);
     actors.died.fire(boss);
     await tick(3);
     check('BossDefeated', [win], true);
+    assert.ok(rates.has(boss.actor));
     assert.equal(host.playing, win);
     assert.deepEqual(writes, keys);
     host.zl = false;
@@ -2426,6 +2470,7 @@ test('Margit: skipping defeat needs a new press and preserves completion before 
     check('Completed', [win], true);
     assert.equal(host.playing, null);
     assert.equal(live.size, 0);
+    assert.ok(!rates.has(boss.actor));
     await invite();
     assert.deepEqual(plays.slice(-2), ['audio/intro.wav', 'audio/phase1.ogg']);
     assert.deepEqual(writes, keys);
