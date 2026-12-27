@@ -124,15 +124,11 @@ class ConvertedMotion(unittest.TestCase):
                         self.assertLess(math.dist(settled, pose.point('R_Wand', 0, motion.TIP)), .001)
             pack = read(motion.PACK)
             old = motion.zstd.decompress((original / 'romfs' / motion.PACK).read_bytes())
-            changes = {i for i, (a, b) in enumerate(zip(pack, old, strict=True)) if a != b}
-            # Only the two ordinary guard-attribute references and the private leap height.
-            allowed = set()
-            for offset in (292868 + 852 + 40, 292868 + 2376 + 40, 367252 + 13284):
-                allowed.update(range(offset, offset + 4))
-                self.assertNotEqual(pack[offset:offset + 4], old[offset:offset + 4])
-            self.assertLessEqual(changes, allowed)
-            for field in (852, 2376):
-                self.assertEqual(motion.u32(pack, 292868 + field + 40), 1208)
+            # BackStep JumpHeight is the only change allowed in the entire pack.
+            height = 380536
+            self.assertEqual(pack[:height], old[:height])
+            self.assertAlmostEqual(struct.unpack_from('<f', pack, height)[0], .82)
+            self.assertEqual(pack[height+4:], old[height+4:])
             for path in (GRAPH, EVENTS):
                 self.assertEqual((dest / 'romfs' / path).read_bytes(), (original / 'romfs' / path).read_bytes())
             motion.install.check_motion(dest / 'romfs')

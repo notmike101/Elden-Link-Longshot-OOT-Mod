@@ -43,6 +43,12 @@ class Install(unittest.TestCase):
         self.assertFalse(assets.exists())
         self.assertFalse(self.mod.exists())
 
+    def test_22586aa_pack_requires_rebuild_from_preserved_input(self):
+        pack = 'Pack/Actor/Enemy_M2611da7a_MargitFight.pack.zs'
+        obsolete = '67c4bdd677b4c5fd2b9a048582ec0ed040aa74f83253b47789c9121f952fdb5c'
+        with self.assertRaisesRegex(ValueError, '22586aa.*pre-motion.*NEW/overlay'):
+            install.check_motion_file(pack, obsolete)
+
     def test_install_refuses_an_existing_mod_with_the_same_id(self):
         other = self.profile / 'mods' / 'other'
         work = self.base / 'build'

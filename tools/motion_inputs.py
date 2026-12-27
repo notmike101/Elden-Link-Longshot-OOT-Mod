@@ -6,6 +6,7 @@ GRAPH = 'AS/M2611da7a_Rct.root.asb.zs'
 EVENTS = 'AnimationEvent/AsNode/M2611da7a_Rct.root.baev.zs'
 BANKS = tuple(f'Model/M2611da7a_{bank}.anim.bfres.zs' for bank in ('MargitFight_A0', 'Rct', 'Sctl', 'Spc'))
 CHANGED = (*BANKS, PACK, MODEL)
+PACK_22586AA = '67c4bdd677b4c5fd2b9a048582ec0ed040aa74f83253b47789c9121f952fdb5c'
 # The upgrader's offsets apply only to these exact inputs. The graph and events stay unchanged.
 ORIGINAL = {
     MODEL: '0ddb2f567787469a9505215aa7605a3da6f571569b2362dac9499e90a54bbfce',

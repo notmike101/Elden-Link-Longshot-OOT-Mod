@@ -78,6 +78,8 @@ The installer checks the selected files, creates the HUD, effects and cue sounds
 
 ## Update or remove
 
+**From `22586aa` (also 0.5.0):** [rebuild the private overlay](private-inputs.md#on-the-new-pc) with the current tools. Use the preserved pre-motion transfer as input and a new folder as output. The old upgraded overlay is neither a valid input to the motion tool nor a current installation source.
+
 Disable the mod and close the game first. For an update, back up the profile and repeat the private installation with the matching new inputs and the same profile. Identical files are retained. A source-only install cannot replace a private one. If you changed installed files or the receipt is missing, move the folder aside after backing it up; do not bypass the ownership check.
 
 ```powershell

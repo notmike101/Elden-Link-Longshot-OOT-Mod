@@ -17,7 +17,7 @@ After **Margit defeated**, save normally. Return to the clearing, release ZL and
 - Crossing the health threshold reserves the phase change rather than cutting off a committed attack. The transition light follows the hammer wind-up. The voice and second theme start with the transformation, not simply when the health bar crosses the threshold.
 - A staff landing throws up a small burst of grit. The large ground wave belongs to the hammer. Dialogue stays above the score, which returns to combat volume gradually.
 - The updated private motion set changes the collapse. A confirmed clear records progress immediately; the empty bar gives way to the victory seal after the fall. The result line can finish after the body disappears. To skip, release and press ZL again.
-- Upgrading from a pre-motion conversion requires [a fresh private overlay](private-inputs.md#on-the-new-pc). Replacing the scripts alone is not enough.
+- If the installer reports a pre-motion file or the obsolete `22586aa` pack, [rebuild from the preserved pre-motion transfer](private-inputs.md#on-the-new-pc). Use a new output folder. Do not process the old upgraded overlay.
 
 ## Diagnose a problem
 

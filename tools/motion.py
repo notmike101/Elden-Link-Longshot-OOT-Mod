@@ -37,18 +37,6 @@ def name_at(data, field):
     return data[start + 2:start + 2 + u16(data, start)].decode('ascii')
 
 
-def tune_pack(data):
-    # Private Stalfos AttackParam: A4 and the ordinary cane use B1's guarded
-    # response. Share the existing BYML array; do not change type, power or sensors.
-    attack = 292868
-    b1 = u32(data, attack + 1036 + 40)
-    for row in (852, 2376):
-        put(data, attack + row + 40, b1)
-    # Only BackStep's JumpHeight; preserve the native horizontal target, edge
-    # prediction and sidesteps. The 28-tick arc replaces a 32-tick high hop.
-    struct.pack_into('<f', data, 367252 + 13272 + 12, .82)
-
-
 def clips(data):
     start = u32(data, 88)
     for at in range(start, start + 80 * u16(data, 226), 80):
@@ -525,7 +513,9 @@ def upgrade(root):
         data = zstd.decompress(path.read_bytes())
         if name == PACK:
             updated = bytearray(data)
-            tune_pack(updated)
+            # Change only the private BackStep JumpHeight. Keep the native
+            # horizontal target, edge checks, sidesteps and attack profiles.
+            struct.pack_into('<f', updated, 367252 + 13272 + 12, .82)
         else:
             updated = write_bank(data, rig)
         path.write_bytes(zstd.compress(updated, level=3))

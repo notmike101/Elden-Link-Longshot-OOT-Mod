@@ -35,7 +35,9 @@ Elden-Link-Private-PreMotion-0.5.0/
 
 ## On the new PC
 
-Put that folder in your home directory or adjust `$transfer` below. Check the manifest against the hash saved separately. The verifier compares the actual files to the expected inventory, rejects additional files and checks every digest. It does not trust the manifest to select paths. Recopy a missing or damaged file from the original; never regenerate the checksum to hide a mismatch.
+**Updating from `22586aa`?** Both revisions say 0.5.0. The current motion tool no longer changes guard settings in the boss pack. Use the current tools and your preserved **pre-motion transfer**, even on the original PC. Do not use the old upgraded overlay or installed mod as input. If you no longer have the original transfer, recover the matching pre-motion conversion before continuing.
+
+Put the transfer in your home directory or adjust `$transfer` below. Check the manifest against the hash saved separately. The verifier compares the actual files to the expected inventory, rejects additional files and checks every digest. It does not trust the manifest to select paths. Recopy a missing or damaged file from the original; never regenerate the checksum to hide a mismatch.
 
 ```powershell
 $transfer = Join-Path $HOME 'Elden-Link-Private-PreMotion-0.5.0'
@@ -45,10 +47,11 @@ python tools/install.py verify-inputs --assets $transfer
 if ($LASTEXITCODE) { throw 'Stop and recopy the original inputs' }
 ```
 
-**Pre-motion copy:** apply this release's motion changes once, into a new `overlay`. This requires the matching previous private banks and 292-node converted graph. It is not a general animation converter. Do not run it on its own output. Keep the original for future rebuilds.
+**Pre-motion copy or update from `22586aa`:** create a new output folder. This requires the matching pre-motion banks and 292-node converted graph. Do not run the motion tool on its own output. Keep the original for future rebuilds. Before installing, back up your saves, disable the previous mod and close the game.
 
 ```powershell
-$assets = Join-Path $HOME 'Elden-Link-Private-0.5.0'
+$assets = Join-Path $HOME ("Elden-Link-Private-0.5.0-" + [guid]::NewGuid())
+$assets
 python tools/motion.py --authorized "$transfer\overlay" "$assets\overlay"
 if ($LASTEXITCODE) { throw 'Check the input version and use a fresh output' }
 $profileDir = Read-Host 'Full path to the closed, separate Longshot profile'
@@ -56,13 +59,13 @@ python tools/install.py install --authorized --assets $assets --profile $profile
 if ($LASTEXITCODE) { throw 'Installation failed; do not enable the mod' }
 ```
 
-**Already upgraded copy:** skip `motion.py`, set `$assets = $transfer` and follow [install for play](build-install.md#install-for-play). The installer always takes the directory **above** `overlay`; the motion tool takes the two `overlay` directories themselves. Neither command enables the mod.
+**Copy built with the current motion tool:** skip `motion.py`, set `$assets = $transfer` and follow [install for play](build-install.md#install-for-play). The installer always takes the directory **above** `overlay`; the motion tool takes the two `overlay` directories themselves. Neither command enables the mod.
 
 ## What is checked
 
 The motion upgrader compares the original body, boss pack, four banks, graph and event table to the eight compressed-file hashes in `tools/motion_inputs.py` before changing anything. It modifies the copied body, boss pack and four animation banks. It leaves the original and the linked command and event files intact.
 
-Installation is different. It rejects any **exact known old copy** of the six changed files, even if the other five are current. To repair a mixed set, run the upgrade on a complete original and install its output together. Transfer verification still accepts the original: it checks that your copy is intact, not that it's ready to play.
+Installation rejects any of the six original files and the obsolete `22586aa` boss pack, even if all other files are current. That pack's compressed SHA-256 is `67c4bdd677b4c5fd2b9a048582ec0ed040aa74f83253b47789c9121f952fdb5c`. To repair a mixed set, rebuild all files from the original transfer. Transfer verification checks copy integrity, not installation compatibility.
 
 For other conversions the installer checks the named inputs, file sizes, self-contained GLBs, PNG chunks, compressed resource headers, rig anchors, clip names and joint references, actor-pack references, command aliases, contact bindings, WAV format and Vorbis decoding. It doesn't recognize every incompatible revision, prove the motion or audio is correct, or certify in-game behavior. A recompressed old file is not an exact hash match. Use one conversion you trust and test it on a separate profile.
 

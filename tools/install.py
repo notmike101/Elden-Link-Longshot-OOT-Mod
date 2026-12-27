@@ -11,7 +11,7 @@ import wave
 from pathlib import Path
 
 import release
-from motion_inputs import CHANGED, ORIGINAL
+from motion_inputs import CHANGED, ORIGINAL, PACK, PACK_22586AA
 
 MOD_ID = 'notmike101/elden-ring-hyrule'
 RECEIPT = '.margit-install.sha256'
@@ -138,11 +138,21 @@ def input_hash(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def check_motion_file(name, checksum):
+    if name == PACK and checksum == PACK_22586AA:
+        reason = 'the obsolete pack from 22586aa'
+    elif checksum == ORIGINAL[name]:
+        reason = 'a pre-motion file'
+    else:
+        return
+    raise ValueError(f'{name} is {reason}. Use the preserved pre-motion transfer, not an upgraded overlay. '
+                     'Run python tools/motion.py --authorized ORIGINAL/overlay NEW/overlay in a new destination. '
+                     'Then install --assets NEW.')
+
+
 def check_motion(romfs):
     for name in CHANGED:
-        if input_hash(romfs / name) == ORIGINAL[name]:
-            raise ValueError(f'{name} is a pre-motion file. Run python tools/motion.py --authorized '
-                             'ORIGINAL/overlay NEW/overlay on the complete original set, then install --assets NEW.')
+        check_motion_file(name, input_hash(romfs / name))
 
 
 def extract(source, assets):
