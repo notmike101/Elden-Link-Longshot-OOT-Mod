@@ -1,4 +1,4 @@
-# Source only. Add individual entries here and in tools/release.py after review.
+# Source only. List each reviewed file here. List kit files in tools/release.py too.
 # Never force-add private inputs, generated overlays, credentials or third-party tools.
 *
 !/.gitattributes
@@ -88,3 +88,56 @@
 !/tests/test_install.py
 !/tests/test_kit.py
 !/tests/test_motion.py
+
+# Development sources and checks (checkout only)
+!/encounter/test/
+!/importer/
+!/importer/preview/
+!/importer/preview/src/
+!/importer/preview/test/
+!/.npmrc
+!/docs/development.md
+!/encounter/test/margit-motion.test.ts
+!/encounter/test/state.test.ts
+!/encounter/tsconfig.json
+!/eslint.config.mjs
+!/importer/bake.py
+!/importer/preview/mod.toml
+!/importer/preview/src/clip.d.ts
+!/importer/preview/src/main.ts
+!/importer/preview/test/main.test.ts
+!/importer/preview/tsconfig.json
+!/package-lock.json
+!/package.json
+!/tests/import.ps1
+!/tests/make-motion.mjs
+!/tests/make-rig.mjs
+!/tests/margit-content.private.mjs
+!/tests/margit-spectral.private.mjs
+!/tests/margit-vfx.private.mjs
+!/tools/import.ps1
+
+# Research notes (checkout only)
+!/DISCOVERY.md
+!/IMPORT.md
+!/MARGIT-ANIMATION.md
+!/MARGIT-FIGHT-ACTOR.md
+!/MARGIT-OFFHAND.md
+!/MARGIT-SELECTOR.md
+!/VALIDATION.md
+!/encounter/ANIMATION-FEASIBILITY.md
+!/encounter/ARENA-VALIDATION.md
+!/encounter/ARENA.md
+!/encounter/COMBAT-BALANCE.md
+!/encounter/COMBAT-CLIPS.md
+!/encounter/COMBAT-DESIGN.md
+!/encounter/ENCOUNTER-WIRING.md
+!/encounter/FIGHT-ACTOR-INTEGRATION.md
+!/encounter/FIGHT-VERIFICATION.md
+!/encounter/GATE2-COMBAT-FEASIBILITY.md
+!/encounter/MOVESET-READINESS.md
+!/encounter/MOVESET.md
+!/encounter/README.md
+!/encounter/SPECTRAL-CARRIERS.md
+!/encounter/SPECTRAL-WEAPONS.md
+!/encounter/VOICE-INTEGRATION.md

@@ -1,0 +1,4 @@
+{
+  "extends": "../../encounter/tsconfig.json",
+  "include": ["src", "test", "../../encounter/types"]
+}

@@ -1,0 +1,14 @@
+id = "notmike101/pose-preview"
+name = "Local pose preview"
+version = "0.1.0"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+description = "Private preview of a sampled mesh clip in Hyrule Field."
+permissions = ["state.read", "gfx.world"]
+requires = ["player.state.position", "gfx.model", "gfx.world.model"]
+multiplayer = "local"
+
+[game]
+builds = ["e0f3ccfa"]
+

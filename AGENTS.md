@@ -28,11 +28,11 @@ Use PowerShell 7 at the root. Follow [Windows setup](docs/windows.md) for Node 2
 | Focused Node tests | `node --test tests/margit-motion.test.mjs tests/margit-dispatch.test.mjs` |
 | Python tests | `python -m unittest discover -s tests -p test_motion.py` |
 | Synthetic footwork checks | `python -m unittest discover -s tests -p test_footwork.py` |
-| Author workspace only, with local dependencies and SDK | `npm run lint` and `./node_modules/.bin/tsc.cmd -p encounter --noEmit` |
+| Full checkout with dependencies and locally generated SDK types | `npm run lint` and `./node_modules/.bin/tsc.cmd -p encounter --noEmit` |
 | Source build | `./tools/package.ps1 -Builder $env:LONGSHOT_BUILDER` |
 | Synthetic installation and archive checks | `./tests/stage.ps1 -Builder $env:LONGSHOT_BUILDER` |
 
-The public kit needs no npm install or private lint configuration. Use `tests/entry-host.mjs` for deterministic host events. Test changed behavior, interruption, delayed callbacks and cleanup. Run the [portable checks](docs/build-install.md) in the extracted kit. The author workspace also contains tests that require assets.
+The tools ZIP supports the portable tests without npm. For lint, type checks, SDK tests and optional private checks, use a full checkout and follow `docs/development.md`. Run `npm ci --ignore-scripts --no-audit --no-fund` in a fresh checkout. Generate the local SDK types with `& $env:LONGSHOT_BUILDER mod types encounter`. Never commit the generated types. Use `tests/entry-host.mjs` for deterministic host events. Test changed behavior, interruption, delayed callbacks and cleanup. Run the [portable checks](docs/build-install.md) in the extracted kit. The `*.private.mjs` tests require authorized local inputs. `encounter/README.md` indexes historical research, not current installation instructions.
 
 ## Private installation and runtime QA
 
@@ -44,7 +44,7 @@ The public kit needs no npm install or private lint configuration. Use `tests/en
 
 ## Publication and Git identity
 
-1. Use an isolated public checkout. Never push the author tree or its history. Publish only reviewed `kit_files()` entries from `tools/release.py` and three tracked metadata files. Keep the deny-by-default `.gitignore` and LF-only `.gitattributes`. Preserve the reviewed user template `.github/PULL_REQUEST_TEMPLATE.md` unchanged. Keep all three metadata files outside the kit. Update `TOOLING` or `RUNTIME` and the public allowlist together. Update runtime SHA-256 pins only after QA of those exact bytes.
+1. Use an isolated public checkout. Never push the author tree or its history. Use the exact paths in the public `.gitignore`. Keep checkout-only development sources and research notes separate from `kit_files()` in `tools/release.py`. Keep the deny-by-default `.gitignore` and LF-only `.gitattributes`. Preserve the reviewed user template `.github/PULL_REQUEST_TEMPLATE.md` unchanged. Keep those three metadata files outside the kit. For new kit files, update `TOOLING` or `RUNTIME` and the public allowlist together. List each reviewed checkout-only addition by name, never by wildcard. Update runtime SHA-256 pins only after QA of those exact bytes.
 2. Inspect staged paths, bytes, hashes and outgoing history. Reject Elden Ring and Ocarina of Time assets, other game data, sampled curves and generated or disguised payloads. Reject logs, private tools, third-party tools, SDKs, dependencies and credentials. Never use `git add .` or rely on extensions alone.
 3. Commit and push at each verified milestone. Use **only the approved agent identity** as author, committer and authenticated pusher. Verify the destination and all identities before publication. Stop on missing authorization or any mismatch. Never use personal credentials as a fallback.
 4. Verify the remote branch SHA against the local commit. Verify remote authorship, committer and push attribution independently. Report any discrepancy immediately.

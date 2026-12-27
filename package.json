@@ -1,0 +1,23 @@
+{
+  "name": "elden-ring-hyrule",
+  "private": true,
+  "scripts": {
+    "lint": "eslint . --max-warnings 0"
+  },
+  "devDependencies": {
+    "@eslint/compat": "2.1.1",
+    "@eslint/js": "10.0.1",
+    "@notmike101/eslint-config-js": "4.1.0",
+    "@notmike101/eslint-config-jsdoc": "1.0.1",
+    "@notmike101/eslint-config-ts": "4.0.9",
+    "@stylistic/eslint-plugin": "5.10.0",
+    "eslint": "10.17.0",
+    "eslint-plugin-import": "2.32.0",
+    "eslint-plugin-jsdoc": "65.8.8",
+    "eslint-plugin-sort-class-members": "1.22.1",
+    "eslint-plugin-unicorn": "64.0.0",
+    "globals": "17.15.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0"
+  }
+}

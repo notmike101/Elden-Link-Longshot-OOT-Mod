@@ -10,7 +10,7 @@ Fight Margit in adult Link’s Hyrule Field. This repository contains the **sour
 | Only the retail games or loose character archives | Read [what the conversion tools can and cannot do](docs/private-inputs.md#conversion-boundary). The kit cannot create the required merged rig, animation graph and actor packs from retail files. |
 | A complete local installation | [Enable, summon, rematch or troubleshoot](docs/play-troubleshooting.md). |
 
-For development and publication, read [AGENTS.md](AGENTS.md). Keep it current when the build, testing or release process changes.
+The full checkout includes [development setup and tests](https://github.com/notmike101/Elden-Link-Longshot-OOT-Mod/blob/main/docs/development.md), [encounter research](https://github.com/notmike101/Elden-Link-Longshot-OOT-Mod/blob/main/encounter/README.md) and [import experiments](https://github.com/notmike101/Elden-Link-Longshot-OOT-Mod/blob/main/IMPORT.md). These are not part of the tools ZIP or the source mod. For development and publication, read [AGENTS.md](AGENTS.md). Keep it current when the build, testing or release process changes.
 
 From the repository root in PowerShell 7, after setup:
 
