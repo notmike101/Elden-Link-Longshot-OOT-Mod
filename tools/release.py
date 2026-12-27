@@ -50,6 +50,7 @@ RUNTIME = tuple(QA_SOURCES)
 TOOLING = ('README.md', 'AGENTS.md', 'docs/windows.md', 'docs/private-inputs.md', 'docs/build-install.md',
            'docs/play-troubleshooting.md', 'tools/install.py', 'tools/release.py', 'tools/package.ps1',
            'tools/stage.ps1', 'tools/source.mjs', 'tools/visuals/build.mjs', 'tools/motion.py', 'tools/motion_inputs.py',
+           'tools/observe-feet.mjs', 'tools/footwork.py', 'tests/test_footwork.py',
            'tools/inventory.mjs', 'tools/convert.ps1', 'tools/boss-audio.py',
            'tools/bfres-dump.mjs', 'tools/bfres-surgery.mjs', 'tools/margit-bfres.mjs', 'tools/margit-atlas.py',
            'tools/visuals/runtime.mjs', 'tools/forge.mjs', 'tools/margit-audio.json',

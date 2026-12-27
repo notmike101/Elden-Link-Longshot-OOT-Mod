@@ -44,6 +44,7 @@
 !/tools/bfres-surgery.mjs
 !/tools/boss-audio.py
 !/tools/convert.ps1
+!/tools/footwork.py
 !/tools/forge.mjs
 !/tools/install.py
 !/tools/inventory.mjs
@@ -52,6 +53,7 @@
 !/tools/margit-bfres.mjs
 !/tools/motion.py
 !/tools/motion_inputs.py
+!/tools/observe-feet.mjs
 !/tools/package.ps1
 !/tools/release.py
 !/tools/source.mjs
@@ -82,6 +84,7 @@
 !/tests/source.test.mjs
 !/tests/stage.ps1
 !/tests/test_boss_audio.py
+!/tests/test_footwork.py
 !/tests/test_install.py
 !/tests/test_kit.py
 !/tests/test_motion.py

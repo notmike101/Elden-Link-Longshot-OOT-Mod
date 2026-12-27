@@ -27,6 +27,7 @@ Use PowerShell 7 at the root. Follow [Windows setup](docs/windows.md) for Node 2
 | Required private files | `python tools/install.py inputs` |
 | Focused Node tests | `node --test tests/margit-motion.test.mjs tests/margit-dispatch.test.mjs` |
 | Python tests | `python -m unittest discover -s tests -p test_motion.py` |
+| Synthetic footwork checks | `python -m unittest discover -s tests -p test_footwork.py` |
 | Author workspace only, with local dependencies and SDK | `npm run lint` and `./node_modules/.bin/tsc.cmd -p encounter --noEmit` |
 | Source build | `./tools/package.ps1 -Builder $env:LONGSHOT_BUILDER` |
 | Synthetic installation and archive checks | `./tests/stage.ps1 -Builder $env:LONGSHOT_BUILDER` |
@@ -39,6 +40,7 @@ The public kit needs no npm install or private lint configuration. Use `tests/en
 2. Rebuild from the preserved pre-motion transfer with `python tools/motion.py --authorized "$transfer/overlay" "$assets/overlay"` in a new destination. Never upgrade an upgraded overlay. Commit `22586aa` also reports 0.5.0, but its boss pack is obsolete. Use `$assets = $transfer` only for a transfer built with the current tool. Test stale-pack rejection separately from transfer integrity.
 3. Back up saves. Close the game. Set `$profileDir` to a separate disposable profile. Run `python tools/install.py install --authorized --assets $assets --profile $profileDir` only with permission to use the inputs.
 4. For authorized [live QA](docs/play-troubleshooting.md), use one instance, no modpack and only the private mod. Restart after enabling it. Hold ZL at the summon prompt. Compare normal-speed play with controlled guard, dodge and contact tests. Check phase changes, defeat and rematch. Report observed results separately from simulations and untested cases.
+5. For [footwork QA](docs/play-troubleshooting.md#measure-foot-sliding), run the standalone observer in the private session. Record game-window video without audio. Compare the same actions and grounded windows at normal speed. Check candidate slides, pops and reversals in the video. Keep samples, timing data, reports and clips out of the source kit.
 
 ## Publication and Git identity
 

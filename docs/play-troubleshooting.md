@@ -36,3 +36,89 @@ After **Margit defeated**, save normally. Return to the clearing, release ZL and
 | Existing version, duplicate mod ID or unowned directory | Choose a fresh output, a dedicated profile or back up and move the edited folder aside. Do not delete other mods, packs or saves. |
 
 For a report, include the tool versions, failing command with paths redacted and exact message. Do not upload profiles, private paths, logs with personal information or game data.
+
+## Measure foot sliding
+
+This is an optional, private developer test. Use [PowerShell 7.3 or newer and the verified 4.3.1 builder](windows.md). Back up saves. Use a disposable profile with no other mods or modpack. In one terminal set `$profileDir` to that profile, `$modDir` to the complete [private installation](build-install.md#install-for-play) containing `mod.toml`, `src` and `romfs`, and launch **one** instance:
+
+```powershell
+& $env:LONGSHOT_BUILDER --profile $profileDir mod run $modDir --eval
+```
+
+`--eval` lets local commands run code inside the mod. Use it only for this test. Load adult Hyrule Field and approach the clearing. In another terminal at the source root set `$profileDir` to the same profile. Check the frame, field and Big Poe count:
+
+```powershell
+$builder = $env:LONGSHOT_BUILDER
+$cli = '--profile',$profileDir,'mod','eval','--id','notmike101/elden-ring-hyrule'
+& $builder @cli 'import game from \"longshot/game\"; import actors from \"longshot/actors\"; export default [game.state().frame, game.state().map, actors.list({file:\"Enemy_Poe_Big\"}).length]'
+```
+
+Development mode requires operator clearance. Only proceed on an idle, freshly loaded field with no pursuit, no Big Poe and no boss. Check the scene and save progress, take a private screenshot and record your observations. If unsure, stop. The mod logs your answers; use short labels, not private paths.
+
+```powershell
+$evidence = @{
+    checkedFrame = [long](Read-Host 'Checked game frame')
+    screenshot = Read-Host 'Screenshot label'
+    field = Read-Host 'Map and observed scene'
+    actors = Read-Host 'Actor check and pursuit observations'
+    completionFlags = Read-Host 'Save progress checked'
+    trigger = 'zl'
+    confirmed = (Read-Host 'Field checked and Poe-free? Type yes to attest') -eq 'yes'
+} | ConvertTo-Json -Compress
+$ok = & $builder @cli \"export default margitTrial.attest($evidence)\"
+if ($LASTEXITCODE -or $ok -ne 'true') { throw 'No trial clearance' }
+```
+
+Record **only the game window, with all audio capture disabled**. Save it as `game.mp4` in a new private folder outside the checkout. Start the loop below, summon with ZL and play normally. Keep both feet visible. Include a stationary pose, a walk or turn, an attack and its recovery. Avoid pauses, slow motion and loading screens. Leave a second of extra footage at each end; the observer holds recent frames while terrain queries finish.
+
+```powershell
+$take = Read-Host 'Private take folder'
+$trace = Join-Path $take 'feet.jsonl'
+if (Test-Path -LiteralPath $trace) { throw 'Use a new take folder' }
+& $builder @cli (Get-Content -Raw tools/observe-feet.mjs)
+if ($LASTEXITCODE) { throw 'Observer did not start' }
+try {
+    1..100 | ForEach-Object {
+        $batch = & $builder @cli 'export default footwork.drain()'
+        if ($LASTEXITCODE) { throw 'Observer read failed' }
+        ($batch | ConvertFrom-Json -ErrorAction Stop) | ForEach-Object {
+            $_ | ConvertTo-Json -Depth 6 -Compress
+        } | Add-Content -LiteralPath $trace -ErrorAction Stop
+        Start-Sleep -Milliseconds 150
+    }
+} finally {
+    & $builder @cli 'export default footwork.off()'
+}
+```
+
+Stop recording and close the evaluation session. Discard incomplete or overflowing takes. `sec` is elapsed game time since the observer started, not the animation clock. Match a visible action change to the same row in the trace. Set `$offset` to **video seconds minus trace seconds** there (zero for an already synchronized trace). Check another action near the end. If timing drifts, use a shorter take or timestamp the samples against the recorder's clock.
+
+```powershell
+$offset = [double](Read-Host 'Video offset in seconds')
+python tools/footwork.py $trace --offset $offset > \"$take/report.json\"
+if ($LASTEXITCODE) { throw 'Measurement failed' }
+$report = Get-Content -Raw \"$take/report.json\" | ConvertFrom-Json
+$report.calibration
+$report.byAction | Format-Table
+$report.events | Sort-Object excursionCm -Descending | Select-Object -First 5
+```
+
+To review the largest excursion with a second of context on each side, re-encode a silent clip. For a pop or reversal, select that event instead.
+
+```powershell
+$event = $report.events | Where-Object kind -eq slide | Sort-Object excursionCm -Descending | Select-Object -First 1
+if (!$event) { throw 'No slide candidates in this take' }
+$from = [math]::Max(0.0, $event.start.sec - 1)
+$length = $event.end.sec + 1 - $from
+ffmpeg -n -ss $from -i \"$take/game.mp4\" -t $length -map 0:v:0 -an \"$take/review.mp4\"
+```
+
+Keep each test short (under a minute). Check the observer's final status: `overflow` must be false. A few pending frames are normal while ray queries settle. If there are many pending frames or ray failures, repeat the test. Restart the game between takes; prolonged polling can exhaust the mod's memory.
+
+### Read the report
+
+- Each sample uses game `frame`, actor, action, optional move and 30 Hz animation `clock`. Root and both ankle/toe pairs are **world XYZ in metres**, Y up. The observer resolves the pose through its parents and actor transform. Terrain rays measure the floor under each joint. A missing hit breaks contact; a trace with no terrain uses **root estimate** instead. Do not compare different bases.
+- Calibration uses the lower 15th percentile of each joint's height above the floor, pooling both feet while grounded. A candidate stance needs low, vertically stable joints for about 0.1 seconds. Lifts, airborne frames, sample gaps, teleports and actor changes break the window. Horizontal speed does not determine contact.
+- `slide` flags at least 8 cm of horizontal excursion. `distanceCm` is the end displacement; `excursionCm` is the greatest displacement from the start, not a sum of noisy steps. The smaller displacement across foot markers discounts pivots. `rootCm` is the actor's end displacement. These are joint estimates, not proof of sole contact. Low swings, slopes and a pivot behind the ankle can mislead the detector.
+- `pop` marks an isolated foot jump, large yaw change or change in head orientation relative to the actor. `reversal` marks consecutive grounded root steps in nearly opposite directions. Check the video: an intentional turn, recoil or attack is not necessarily a defect.
+- For a second take run `python tools/footwork.py $newTrace --reference $trace --offset $newOffset` to reuse the first calibration. Compare `slides` per qualifying `stances` in `byAction` for the **same side, starting action and move**, not whole-fight totals. Check the end action for transitions. A missing action is not a clean result. Keep videos, traces, reports and clips private.
