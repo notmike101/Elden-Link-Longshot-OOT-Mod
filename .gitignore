@@ -6,6 +6,9 @@
 !/AGENTS.md
 !/README.md
 
+!/.github/
+!/.github/PULL_REQUEST_TEMPLATE.md
+
 !/docs/
 !/docs/build-install.md
 !/docs/play-troubleshooting.md
