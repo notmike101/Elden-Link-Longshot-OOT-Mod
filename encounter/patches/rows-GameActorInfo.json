@@ -1,0 +1,4 @@
+{"description": "the content stage: new actors' rows", "target": "RSDB/GameActorInfo.Product.111.rstbl.byml.zs", "rows": [
+  {"op": "add", "key": "Enemy_M2611da7a_MargitFight", "from": "Enemy_Stalfos"},
+  {"op": "add", "key": "Obj_M2611da7a_MargitDagger", "from": "Obj_MoveSpike_A_01"}
+]}

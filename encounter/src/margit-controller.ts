@@ -1,0 +1,1131 @@
+import { has } from 'longshot';
+import type { Actor, ActorDamage, ActorGuard, ActorInfo, Subscription } from 'longshot';
+import actors from 'longshot/actors';
+import dev from 'longshot/dev';
+import log from 'longshot/log';
+import player from 'longshot/player';
+import { ray } from 'longshot/world';
+import { bearing, distance, margitCenter, margitRadius } from './duel.ts';
+import type { Duel, Point } from './duel.ts';
+import type { MargitController, MargitFight } from './main.ts';
+import { staffAudio } from './margit-audio.ts';
+import { StaffCombat } from './margit-combat.ts';
+import { Locomotion, closeReversal } from './margit-motion.ts';
+import { retire, SpectralCombat } from './margit-spectral.ts';
+import { Strike } from './margit-strike.ts';
+import { clearFlare, rise, staffImpact } from './margit-vfx.ts';
+
+/* BackStep traveled up to 4.41 m plus 0.96 m on exit, with 0.291 m in one update.
+   The donor step isn't a dagger attack. 3009 is the separate slash → retreat → release candidate. */
+const retreatRoom = 5.5;
+const waveRadius = 6.5;
+/* An excursion past the ring is an emergency, not a pursuit: return at a faster stride so
+   a knockback slide or stagger pin cannot stretch the recovery band into an abandonment.
+   The min(dt, 1/30) cap keeps one update below 0.2 m. */
+const returnStride = 5;
+const poiseLimit = 6;
+const poiseInterval = 0.55;
+const quietPeriod = 2;
+const breakCooldown = 2.5;
+const staggerDuration = 0.9;
+/* The settle beats sustain at their last frame: MargitSettleCrouch holds 30 source frames and
+   MargitSettleRise 23, both at 30 Hz. The controller times the release on the slot name. */
+const settleCrouch = 1;
+const settleRise = 23 / 30;
+
+/**
+ * Keep committed movement inside the arena without steering a leap at a moving player.
+ *
+ * @param p - Current boss position.
+ * @param target - Player position.
+ * @param range - Horizontal separation.
+ * @param radius - Current distance to the arena center.
+ * @param priorRadius - Previous corrected distance.
+ * @param name - Body command.
+ * @param grounded - Native foot contact.
+ * @param dt - Elapsed seconds.
+ * @returns Corrected position if braking or returning.
+ */
+function containment(p: Point, target: Point, range: number, radius: number, priorRadius: number,
+    name: string, grounded: boolean | null, dt: number) {
+    const room = margitRadius - radius;
+
+    if (room >= retreatRoom || dt <= 0) {
+        return;
+    }
+
+    const backstep = name === 'BackStep' || name === 'BackStep_Ed';
+    const flight = name === 'JumpAttack_Lp' || name === 'Z_MargitKnife3009' || name === 'Z_MargitStaff3029'
+        || name === 'Z_MargitHammer3027' || name === 'Z_MargitHammer3026';
+    const mobile = grounded && (name === 'Walk' || name === 'Run');
+
+    /* Brake only the outward component, even in midair. Leave room for the next native
+       update after the controller write. Never aim a committed leap at Link's new position. */
+    const outward = radius > priorRadius + 0.001;
+    const buffer = backstep ? 2 : 1.5;
+    let step = 0;
+
+    if (room < buffer && outward && (backstep || (flight && !grounded) || mobile)) {
+        step = Math.min(backstep || flight ? 0.32 : 0.12, (buffer - room) / 2);
+    }
+
+    const braking = step > 0;
+
+    /* Leave a full retreat when possible, but close to staff range against a rim target.
+       Outside the ring, start returning immediately at the recovery stride, including during
+       knockback recovery: the band is grace, not footing. */
+    if (mobile || room < 0) {
+        const desired = Math.min(retreatRoom, margitRadius - distance(target, margitCenter) + 2.5);
+
+        // A soft retreat margin must not consume the next pursuit stride or fight a rim approach.
+        if (room >= buffer && (range > 2.5 || desired - room < (name === 'Run' ? 0.107 : 0.05))) {
+            return;
+        }
+
+        const stride = (room < 0 ? returnStride : 3.5) * Math.min(dt, 1 / 30);
+
+        // Don't add a second stride when native pursuit is already carrying him inside.
+        step = Math.max(step, Math.min(desired - room, stride - Math.max(0, priorRadius - radius)));
+    }
+
+    if (step <= 0) {
+        return;
+    }
+
+    const x = (margitCenter.x - p.x) / radius;
+    const z = (margitCenter.z - p.z) / radius;
+
+    if (!braking && !flight && !backstep && room >= 0 && range < 2.5 && range > 0) {
+    // Link blocks the inside line: circle around him, not through him. Never orbit outside the ring.
+        const tx = (target.x - p.x) / range;
+        const tz = (target.z - p.z) / range;
+
+        if (tx * x + tz * z > 0) {
+            const side = tx * z >= tz * x ? step : -step;
+            const inset = step * step / radius;
+
+            return { x: p.x - tz * side + x * inset, y: p.y, z: p.z + tx * side + z * inset };
+        }
+    }
+
+    return { x: p.x + x * step, y: p.y, z: p.z + z * step };
+}
+
+/**
+ * Probe the supporting floor under a short lane goal. A failed or late probe never moves an actor.
+ *
+ * @param origin - Grounded root at request time.
+ * @param goal - End of the short lane.
+ * @returns Supported destination, or no destination for unsupported ground.
+ */
+async function groundAt(origin: Point, goal: Point) {
+    const floor = await ray({ ...goal, y: goal.y + 0.6 }, { ...goal, y: goal.y - 0.6 },
+        { ground: true, water: true, objects: false, characters: false });
+
+    if (floor?.hit && !floor.inside && floor.kind === 'ground' && floor.normal && floor.normal.y >= 0.85
+        && Math.abs(floor.position.y - origin.y) <= 0.32) {
+        return floor.position;
+    }
+}
+
+/**
+ * Probe a short pursuit lane and its supporting floor, including the obstruction sweep.
+ *
+ * @param origin - Grounded root at request time.
+ * @param goal - End of the short lane.
+ * @param key - Owner to exclude from the obstruction probe.
+ * @returns Supported destination, or no destination for a blocked lane.
+ */
+async function footing(origin: Point, goal: Point, key: string) {
+    const top = { ...goal, y: goal.y + 0.6 };
+    const [floor, obstacle] = await Promise.all([
+        groundAt(origin, goal),
+        ray({ ...origin, y: top.y }, top, { ignore: key, player: true, water: true }),
+    ]);
+
+    if (floor && obstacle && !obstacle.hit) {
+        return floor;
+    }
+}
+
+/** Supplement movement the native body does not carry: a stalled stride or a root-less pivot. */
+class Pursuit {
+    private previous?: Point;
+    private expected?: Point;
+    private due = 0;
+    private stalled = 0;
+    private flank = 0;
+    private side = 1;
+    private lane?: { from: Point; goal?: Point; ready: boolean };
+    private pivotLane?: { from: Point; yaw: number; goal?: Point; ready: boolean };
+    private refused = false;
+    private diagFrame = -99;
+
+    /** Record an accepted position write without invalidating the queued snapshot. */
+    noteApplied() {
+        this.refused = false;
+    }
+
+    /** Discard the unsupported destination when the host refuses a write. */
+    noteRefusal() {
+        this.refused = true;
+        this.lane = undefined;
+        this.pivotLane = undefined;
+        this.expected = undefined;
+    }
+
+    /**
+     * Sample pursuit outcomes on one clock per attempt, including non-dev runs.
+     *
+     * @param boss - Active actor snapshot.
+     * @param tag - Decision that ended this update.
+     * @param detail - Reason or measurement for this decision.
+     */
+    private diagnose(boss: ActorInfo, tag: string, detail = '') {
+        this.diagFrame = boss.frame;
+        log.info('DIAG pursuit', boss.key, boss.frame, tag, detail, 'refused', this.refused);
+    }
+
+    /** Invalidate the lane on a command change or loss of ground. */
+    reset() {
+        this.previous = undefined;
+        this.expected = undefined;
+        this.stalled = 0;
+        this.flank = 0;
+        this.lane = undefined;
+        this.pivotLane = undefined;
+    }
+
+    /**
+     * Turn a refused lane into a brief lateral step before trying the direct line again.
+     *
+     * @param boss - Current body.
+     * @param p - Grounded position.
+     * @param target - Current player position.
+     * @param range - Horizontal separation.
+     * @param stride - Maximum displacement for this locomotion command.
+     * @param dt - Unpaused time.
+     * @param locomotion - Attempt-local easing for a supported correction.
+     * @returns An eased heading to face the lane, or a supported step once aligned.
+     */
+    step(boss: ActorInfo, p: Point, target: Point, range: number, stride: number, dt: number, locomotion: Locomotion) {
+        const sample = boss.frame - this.diagFrame >= 10;
+
+        /* A queued position can take three frames to reach the actor snapshot. Do not
+           stack absolute writes on the old root or count our own step as native travel. */
+        if (this.expected && boss.frame < this.due && distance(p, this.expected) > 0.001) {
+            if (sample) {
+                this.diagnose(boss, 'queue-wait', `delta=${boss.frame - this.due} gap=${distance(p, this.expected).toFixed(3)}`);
+            }
+
+            return;
+        }
+
+        const origin = this.expected ?? this.previous;
+        const native = origin ? distance(p, origin) : 0;
+
+        if (!origin || native >= 0.35 * dt) {
+            if (sample) {
+                this.diagnose(boss, 'native', `travel=${native.toFixed(3)} dt=${dt}`);
+            }
+
+            this.reset();
+            this.previous = p;
+            locomotion.stop();
+
+            return;
+        }
+
+        this.stalled = this.expected ? 0 : this.stalled + dt;
+        this.previous = p;
+        this.expected = undefined;
+        this.flank = Math.max(0, this.flank - dt);
+
+        // Turn only after native travel and the last queued stride have both stopped.
+        if (boss.rotation) {
+            const delta = (bearing(p, target) - boss.rotation.yaw + 540) % 360 - 180;
+
+            if (Math.abs(delta) > 30) {
+                this.stalled = Math.min(this.stalled, 0.1);
+                this.lane = undefined;
+                this.flank = 0;
+                locomotion.stop();
+
+                // At staff range the planted reversal already owns the turn of a stopped gait.
+                if (this.stalled >= 0.1 && (range > closeReversal || boss.speed !== 0)) {
+                    return locomotion.align(boss.rotation.yaw, delta, dt);
+                }
+
+                return;
+            }
+        }
+
+        if (this.stalled >= 0.45 || (this.lane?.ready && !this.lane.goal)) {
+            if (this.flank > 0) {
+                this.side *= -1;
+            }
+
+            this.flank = 0.65;
+            this.stalled = 0;
+            this.lane = undefined;
+        }
+
+        const budget = Math.min(stride - native, (range - 2.5) / 2);
+
+        // A stalled Walk needs controller travel even before shield pressure or phase two.
+        const closing = this.lane || this.stalled >= 0.1;
+
+        if ((!this.flank && !closing) || budget < 0.005) {
+            if (sample) {
+                this.diagnose(boss, 'no-close', `flank=${this.flank > 0} budget=${budget.toFixed(3)} stalled=${this.stalled}`);
+            }
+
+            this.lane = undefined;
+
+            return;
+        }
+
+        const lane = this.lane;
+
+        if (!lane) {
+            const x = (target.x - p.x) / range;
+            const z = (target.z - p.z) / range;
+            const forward = this.flank ? 0.16 : 0.65;
+            const side = this.flank ? this.side * 0.6 : 0;
+            const goal = { x: p.x + forward * x - side * z, y: p.y, z: p.z + forward * z + side * x };
+            const probe: NonNullable<typeof this.lane> = { from: p, ready: false };
+
+            this.lane = probe;
+            footing(p, goal, boss.key).then((floor) => {
+                probe.goal = floor;
+                probe.ready = true;
+            }, (error) => {
+                probe.ready = true;
+                log.warn('Margit pursuit probe', String(error));
+            });
+
+            if (sample) {
+                this.diagnose(boss, 'probe-pending', 'requested');
+            }
+
+            return;
+        }
+
+        if (!lane.goal) {
+            if (sample) {
+                this.diagnose(boss, 'probe-pending');
+            }
+
+            return;
+        }
+
+        const remaining = distance(lane.goal, p);
+
+        let invalid = '';
+
+        if (remaining < 0.12) {
+            invalid = 'end';
+        } else if (distance(lane.from, p) > 0.7) {
+            invalid = 'drift';
+        } else if (Math.abs(lane.goal.y - p.y) > 0.32) {
+            invalid = 'height';
+        } else if (distance(lane.goal, margitCenter) > margitRadius - 1) {
+            invalid = 'rim';
+        } else if (distance(lane.goal, target) > range + 0.2) {
+            invalid = 'target';
+        }
+
+        if (invalid) {
+            if (sample) {
+                this.diagnose(boss, 'lane-invalid', invalid);
+            }
+
+            this.lane = undefined;
+
+            return;
+        }
+
+        const fraction = Math.min(0.5, budget / remaining);
+
+        const eased = locomotion.ease(p, {
+            x: p.x + (lane.goal.x - p.x) * fraction,
+            y: p.y + (lane.goal.y - p.y) * fraction,
+            z: p.z + (lane.goal.z - p.z) * fraction,
+        }, dt);
+
+        this.expected = eased;
+        this.due = boss.frame + 3;
+
+        if (sample && eased) {
+            this.diagnose(boss, 'step', `travel=${distance(p, eased).toFixed(3)}`);
+        }
+
+        return eased;
+    }
+
+    /**
+     * Carry a committed wide pivot along its eased heading. The bound turn carriers play
+     * without root tracks, so rotation alone would glide the body (OBS-M1/M2). Step the
+     * full authored curve, not just the planted window: an unstepped tail is the same
+     * glide. The lane follows the heading, never the player — stepping at Link while the
+     * facing rotates is the lateral slide this removes. Only the floor is probed: the
+     * pivot stays beyond the melee band, so a step cannot reach Link, and the rim is
+     * containment's job.
+     *
+     * @param boss - Current body.
+     * @param p - Grounded position.
+     * @param yaw - This update's eased heading in degrees.
+     * @param stride - Maximum displacement for this update, the walk stride.
+     * @param dt - Unpaused time.
+     * @param locomotion - Attempt-local easing for a supported correction.
+     * @returns A collision-respecting controller step, if one is needed.
+     */
+    pivot(boss: ActorInfo, p: Point, yaw: number, stride: number, dt: number, locomotion: Locomotion) {
+        /* Same queue guard as step(): the actor snapshot can trail our own write by three frames. */
+        if (this.expected && boss.frame < this.due && distance(p, this.expected) > 0.001) {
+            return;
+        }
+
+        const origin = this.expected ?? this.previous;
+        const native = origin ? distance(p, origin) : 0;
+
+        if (!origin || native >= 0.35 * dt) {
+            this.reset();
+            this.previous = p;
+            locomotion.stop();
+
+            return;
+        }
+
+        this.previous = p;
+        this.expected = undefined;
+
+        const budget = stride - native;
+
+        if (budget < 0.005) {
+            return;
+        }
+
+        /* The heading rotates through the pivot; a lane aimed more than a quarter turn ago
+           drags the step sideways, so re-probe on drift, travel or a refused floor. */
+        const lane = this.pivotLane;
+
+        if (lane && ((lane.ready && !lane.goal) || distance(lane.from, p) > 0.5
+            || Math.abs(yaw - lane.yaw) > 25)) {
+            this.pivotLane = undefined;
+        }
+
+        const active = this.pivotLane;
+
+        if (active) {
+            if (!active.goal) {
+                return;
+            }
+
+            const remaining = distance(active.goal, p);
+
+            if (remaining < 0.12 || Math.abs(active.goal.y - p.y) > 0.32
+                || distance(active.goal, margitCenter) > margitRadius - 1) {
+                this.pivotLane = undefined;
+
+                return;
+            }
+
+            const fraction = Math.min(0.5, budget / remaining);
+            const eased = locomotion.ease(p, {
+                x: p.x + (active.goal.x - p.x) * fraction,
+                y: p.y + (active.goal.y - p.y) * fraction,
+                z: p.z + (active.goal.z - p.z) * fraction,
+            }, dt);
+
+            this.expected = eased;
+            this.due = boss.frame + 3;
+
+            return eased;
+        }
+
+        const radians = yaw * Math.PI / 180;
+        const goal = { x: p.x + Math.sin(radians) * 0.65, y: p.y, z: p.z + Math.cos(radians) * 0.65 };
+        const probe: NonNullable<typeof this.pivotLane> = { from: p, yaw, ready: false };
+
+        this.pivotLane = probe;
+        groundAt(p, goal).then((floor) => {
+            probe.goal = floor;
+            probe.ready = true;
+        }, (error) => {
+            probe.ready = true;
+            log.warn('Margit pivot probe', String(error));
+        });
+    }
+}
+
+// main.ts already owns this controller via run.own(). No second update loop or ownership registration.
+/**
+ * Create one controller for this attempt's native boss.
+ *
+ * @param run - Owning attempt.
+ * @param _cast - Watchman-only cast callback.
+ * @param bark - Shared vocal channel.
+ * @returns Attempt-local combat handlers.
+ */
+export const createStaffController: MargitFight['createController'] = (run: Duel, _cast, bark): MargitController => {
+    const trace = dev.enabled();
+    const combat = new StaffCombat(trace);
+    const spectral = new SpectralCombat(run, combat, trace);
+    const audio = staffAudio(bark);
+    let traceReservation = false;
+    let key: string | undefined;
+    let requests: Subscription | undefined;
+    let cleared = false;
+    let playerDied = false;
+    let command = '';
+    let proposal: string | null = null;
+    let previousTarget: Point | undefined;
+    let priorRadius = 0;
+    const pursuit = new Pursuit();
+    const locomotion = new Locomotion();
+    let guarded = 0;
+    let guardFrame = -1;
+    let heldFrame = -Infinity;
+    let contactFrame = -Infinity;
+    let landing: { origin: Point; point?: Point } | undefined;
+    let wave: { center: Point; age: number; staff?: string; strike?: Strike } | undefined;
+    let stalledWalk = 0;
+    let passive = 0;
+    let anchor: Point | undefined;
+    let pressure = 0;
+    let poiseDamage = 0;
+    let recoverAfter = 0;
+    let breakRemaining = 0;
+    let staggerRoot: Point | undefined;
+    let settle: { root: Point; yaw: number } | undefined;
+    let paced: Actor | undefined;
+    let pace = 1;
+    let diagAnimN = 0;
+    let diagRefusalFrame = -99;
+    // Undefined once the handoff is queued, until the observed body slot changes.
+    let heldFor: number | undefined = 0;
+    let pivotSide: number | undefined;
+    let blockedOpenerAt = -1;
+    let lastTransformFrame = -1;
+    let flaring = false;
+
+    /** Restore the native slot rate before another action takes this body. */
+    function releaseRate() {
+        if (paced) {
+            actors.clearAnimRate(paced, { slot: 0 });
+            paced = undefined;
+            pace = 1;
+        }
+    }
+
+    /**
+     * Latch pressure at entry, keep native hit windows and accelerate only the spent ending further.
+     *
+     * @param actor - Body owning the staff string.
+     * @param name - Observed body command.
+     * @param frame - Native update number.
+     */
+    function paceStaff(actor: Actor, name: string, frame: number) {
+        const entering = name !== command;
+        const string = combat.current;
+
+        if (entering) {
+            releaseRate();
+        }
+
+        // Held shields can report after the first Repel sample. Never shorten real poise damage.
+        const shield = name === 'Repel' && frame - heldFrame <= 2;
+        const wait = command === 'JumpAttack' && name === 'NoGuardWait';
+
+        if ((shield || wait) && !paced && actors.setAnimRate(actor, 0, 1.35)) {
+            paced = actor;
+            pace = 1.35;
+        }
+
+        if (!string) {
+            return;
+        }
+
+        const last = string.action.beats.at(-1)!;
+        const recovery = string.clock !== null && string.clock >= last.offset + last.length;
+        let rate = string.phase === 2 ? 1.12 : 1;
+
+        if (string.action.id === 'jump') {
+            if (name !== 'JumpAttack' || !recovery || (string.phase === 1 && !combat.pressure)) {
+                return;
+            }
+
+            rate = 1.2;
+        } else if (recovery) {
+            rate = string.phase === 2 ? 1.35 : 1.2;
+        } else if (combat.pressure) {
+            rate = string.phase === 2 ? 1.18 : 1.1;
+        }
+
+        if (rate > pace && (entering || recovery) && actors.setAnimRate(actor, 0, rate)) {
+            paced = actor;
+            pace = rate;
+        }
+    }
+
+    /**
+     * Probe the bank's R_Wand tip at landing entry, not Link's later position.
+     * Only a still-live J1 can consume the result, once at or after its strike pose.
+     *
+     * @param boss - Native landing snapshot.
+     * @param origin - Current grounded root.
+     * @returns The supported staff mark on the impact update.
+     */
+    function nativeImpact(boss: ActorInfo, origin: Point) {
+        const attack = combat.current;
+
+        if (combat.beat !== 'J1' || !attack || attack.clock === null || !boss.rotation || !boss.onGround || !boss.life) {
+            landing = undefined;
+
+            return;
+        }
+
+        if (!landing && attack.clock < attack.action.beats[0].contact.pose) {
+            const yaw = boss.rotation.yaw * Math.PI / 180;
+            const sin = Math.sin(yaw);
+            const cos = Math.cos(yaw);
+            const goal = {
+                x: origin.x + 2.4 * sin - 0.05 * cos,
+                y: origin.y,
+                z: origin.z + 2.4 * cos + 0.05 * sin,
+            };
+            const probe: { origin: Point; point?: Point } = { origin };
+
+            landing = probe;
+            groundAt(origin, goal).then((floor) => {
+                probe.point = floor;
+            }, (error) => log.warn('Margit landing probe', String(error)));
+        }
+
+        if (landing?.point && attack.clock >= attack.action.beats[0].contact.pose) {
+            const { point, origin: start } = landing;
+
+            landing = undefined;
+
+            if (distance(start, origin) <= 0.45 && distance(point, margitCenter) <= margitRadius) {
+                staffImpact(point);
+
+                return contactFrame < attack.entered ? point : undefined;
+            }
+        }
+    }
+
+    /** Retire the wave collider even when a delayed native hit cancels the shove. */
+    function clearWave() {
+        if (wave?.strike) {
+            run.release(wave.strike);
+        }
+
+        wave = undefined;
+    }
+
+    /**
+     * Resolve each released dagger before checking native staff contact windows.
+     *
+     * @param e - Encounter-filtered contact.
+     */
+    function contact(e: ActorGuard | ActorDamage) {
+        if (cleared || !key || run.stage !== 'Active') {
+            return;
+        }
+
+        const outcome = 'reaction' in e ? e.reaction : 'hit';
+
+        if (e.key === key) {
+            if (e.sourceKind === 'player' && 'amount' in e && e.amount > 0 && e.life > 0) {
+                // A poke during a blocked combo is not a dodge. Keep the queued answer.
+                passive = 0;
+
+                // Multiple quick contacts still deal native damage, but count as one poise hit.
+                if (breakRemaining <= 0 && recoverAfter <= quietPeriod - poiseInterval) {
+                    poiseDamage += Math.min(2, e.amount);
+                    recoverAfter = quietPeriod;
+                }
+            }
+
+            // The private actor's NoReaction table leaves ordinary hit interruption to poise.
+            if (trace && e.sourceKind === 'player') {
+                log.info('staff received', key, e.frame, outcome, 'poise damage', poiseDamage);
+            }
+
+            return;
+        }
+
+        const shot = spectral.shot(e.sourceKey, e.ownerKey);
+
+        // A direct hit, shield or spell owns the result, even when it arrives after the impact pose.
+        if (e.type === 'Player' && e.sourceKey === key && e.ownerKey === key) {
+            contactFrame = e.frame;
+            clearWave();
+        }
+
+        if (e.type === 'Player' && (shot || (e.sourceKey === key && e.ownerKey === key))
+            && !('nayrusLove' in e && e.nayrusLove)) {
+            if (outcome === 'hit' || outcome === 'knockedBack' || outcome === 'staggered') {
+                spectral.stopLinks();
+            }
+
+            if (outcome === 'staggered' || ((outcome === 'held' || outcome === 'knockedBack') && e.frame !== guardFrame)) {
+                if (guarded > 0 || outcome === 'staggered') {
+                    pressure = 7;
+                }
+
+                guardFrame = e.frame;
+                guarded = 6;
+            } else if (outcome === 'hit') {
+                pressure = 0;
+                guarded = 0;
+                passive = 0;
+            }
+        }
+
+        if (shot) {
+            shot.clear();
+
+            if (trace) {
+                log.info('Margit shot contact', key, shot.marker, e.frame, e.sourceKey, e.ownerKey, outcome);
+            }
+
+            return;
+        }
+
+        if (e.type !== 'Player' || e.sourceKey !== key || e.ownerKey !== key
+            || ('nayrusLove' in e && e.nayrusLove)) {
+            return;
+        }
+
+        if (outcome === 'held') {
+            heldFrame = e.frame;
+        }
+
+        const beat = combat.contact(e.frame, outcome);
+
+        if (trace) {
+            log.info('staff contact', key, e.frame, e.key, beat, outcome, 'amount' in e ? e.amount : null);
+        }
+    }
+
+    return {
+        /** Reserve the hammer without interrupting a running string. */
+        phaseTwo() {
+            if (combat.phaseTwo() && trace) {
+                traceReservation = true;
+            }
+        },
+        /**
+         * Let a released impact finish and transfer the static weapon to the lethal pose.
+         *
+         * @returns The visible grip prop, if any.
+         */
+        onPlayerDeath() {
+            playerDied = true;
+
+            return spectral.detachGrip();
+        },
+        /** Drop rules before the encounter can skip an update. */
+        revoke() {
+            spectral.revoke();
+        },
+        /**
+         * Check a native projectile without changing its state.
+         *
+         * @param source - Native shot key.
+         * @param owner - Native owner key.
+         * @returns Whether this active attempt fired the shot.
+         */
+        ownsShot(source, owner) {
+            return !cleared && !!key && !!spectral.shot(source, owner);
+        },
+        /**
+         * Observe one native update before offering any new attack.
+         *
+         * @param boss - Attempt-owned boss.
+         * @param target - Local player position.
+         * @param dt - Unpaused elapsed time.
+         */
+        update(boss: ActorInfo, target, dt) {
+            if (cleared || run.stage !== 'Active' || !boss.position) {
+                return;
+            }
+
+            if (!key) {
+                key = boss.key;
+
+                if (has('actors.animated')) {
+                    requests = actors.animated.on((e) => {
+                        if (cleared || e.key !== key || e.slot !== 0) {
+                            return;
+                        }
+
+                        combat.request(e.frame, e.name, e.result);
+
+                        if (trace) {
+                            log.info('staff request', key, e.frame, e.name, e.result);
+                        }
+                    }, { key });
+                }
+            }
+
+            if (boss.key !== key) {
+                return;
+            }
+
+            const slots = actors.animation(boss.actor);
+            const slot = slots?.[0];
+            const name = slot?.name === 'Z_ResumeRun' ? 'Run' : spectral.command(slot?.name ?? '');
+
+            if (traceReservation) {
+                traceReservation = false;
+                log.info('Margit transform reserved', key, boss.frame, boss.life, boss.maxLife, name, combat.phase, run.phase);
+            }
+
+            if (trace && ++diagAnimN % 60 === 0) {
+                const animNames = (slots ?? []).map((a) => a.name).join(',');
+
+                log.info('DIAG anims', 'name', name, 'behaviour', boss.behaviour, 'slots', animNames);
+            }
+
+            const rate = slot?.rate ?? null;
+            const range = distance(boss.position, target);
+            // Compare both player positions to the same boss root so backing away by K is not a retreat.
+            const movingAway = previousTarget !== undefined && range > 2.5 && distance(boss.position, previousTarget) <= 2.5;
+            const link = player.actor();
+            const stance = link?.behaviour;
+            const waiting = stance === 'InterruptGuard' || stance === 'LockOnWait' || stance === 'LockOnMove' || stance === 'Wait';
+
+            guarded = Math.max(0, guarded - dt);
+            pressure = Math.max(0, pressure - dt);
+
+            // Count a stationary shield through small lock-on adjustments, not a real sidestep.
+            if (!waiting || !anchor || distance(target, anchor) > 0.85) {
+                anchor = target;
+                passive = 0;
+            } else {
+                passive += dt;
+            }
+
+            combat.guardPressure = pressure > 0;
+            combat.pressure = combat.guardPressure || passive >= 1.5;
+            combat.actionable = waiting && stance !== 'InterruptGuard' && link?.onGround === true
+                && boss.onGround === true && range >= 1.8 && range <= 4.1 && player.target()?.key === boss.key;
+
+            previousTarget = target;
+            combat.observe(boss.frame, name, rate, run.phase, dt, range, movingAway);
+
+            // Native launch and landing events own movement even if the slot snapshot trails the donor.
+            const nativeTravel = boss.behaviour === 'JumpAttack' || boss.behaviour === 'BackStep';
+            const landed = name === 'JumpAttack' && combat.current?.clock !== null && combat.beat !== 'J1';
+            const braked = name === 'BackStep_Ed' && (boss.speed ?? 0) < 1;
+            const canStagger = boss.onGround && (landed || braked
+                || (!nativeTravel && !name.startsWith('BackStep') && !name.startsWith('JumpAttack')));
+            const sample = spectral.sample(boss, name);
+
+            breakRemaining = Math.max(0, breakRemaining - dt);
+
+            if (poiseDamage >= poiseLimit) {
+                if (canStagger && !sample?.protectedTake && boss.life !== 0 && name !== 'Die'
+                    && actors.play(boss.actor, 0, 'BigDamageBack', { blend: 8 })) {
+                    poiseDamage = 0;
+                    recoverAfter = 0;
+                    staggerRoot = boss.position;
+                    breakRemaining = breakCooldown;
+                    releaseRate();
+
+                    if (trace) {
+                        log.info('Margit poise break', key, boss.frame);
+                    }
+                }
+            } else if (poiseDamage > 0) {
+                // Count only the portion of this update beyond the quiet period.
+                poiseDamage = Math.max(0, poiseDamage - 1.5 * Math.max(0, dt - recoverAfter));
+                recoverAfter = Math.max(0, recoverAfter - dt);
+            }
+
+            const staggered = breakRemaining > breakCooldown - staggerDuration;
+            const radius = distance(boss.position, margitCenter);
+
+            if (!staggered) {
+                paceStaff(boss.actor, name, boss.frame);
+            }
+
+            let next = containment(boss.position, target, range, radius, priorRadius, name, boss.onGround, dt);
+
+            /* The body slot can outlast the protected opening. Cancel the donor's
+               horizontal travel until it releases the recoil, never its floor contact. */
+            const drift = staggerRoot ? distance(staggerRoot, boss.position) : 0;
+
+            if (staggerRoot && (next || !boss.onGround || boss.life === 0 || name === 'Die'
+                || (!staggered && name !== 'BigDamageBack') || drift > 0.45)) {
+                staggerRoot = undefined;
+            } else if (staggerRoot && drift > 0.001) {
+                next = { ...staggerRoot, y: boss.position.y };
+            }
+
+            /* Wide turns beyond the melee band pivot on a carrier whose root track was lost, so the
+               body glides instead of stepping (OBS-M1/M2, DER-M1). Step the pivot along its eased
+               heading on a footing-probed lane; close reversals already meet DER-M1. */
+            const turning = name === 'QuickTurn' || name === 'Turn';
+            const wideTurn = turning && range > closeReversal;
+            const walking = !nativeTravel && !staggered && !next && boss.onGround && boss.life !== 0 && (name === 'Walk' || name === 'Run');
+            const settling = name === 'Z_SettleCrouch' || name === 'Z_SettleRise';
+
+            // The donor can keep Walk at zero speed and a fixed yaw even after pursuit reaches staff range.
+            stalledWalk = walking && range <= closeReversal && boss.speed === 0 ? stalledWalk + dt : 0;
+            const face = stalledWalk >= 0.45 && boss.rotation
+                && Math.abs((bearing(boss.position, target) - boss.rotation.yaw + 540) % 360 - 180) > 30;
+
+            if (command !== name) {
+                heldFor = 0;
+                pivotSide = undefined;
+                landing = undefined;
+            }
+
+            const gait = boss.behaviour === 'Run' || boss.behaviour === 'Walk' || boss.behaviour === 'Strafe';
+            const masked = turning && command === name && blockedOpenerAt === boss.frame
+                && (boss.behaviour === 'BasicAttack' || boss.behaviour === 'ConsecutiveAttack');
+
+            if (nativeTravel || staggered || boss.life === 0) {
+                locomotion.endTurn();
+            }
+
+            let yaw = heldFor === undefined || nativeTravel || staggered || boss.life === 0
+                ? undefined
+                : locomotion.turn(boss.rotation?.yaw, boss.position, target, face ? 'Turn' : name, dt);
+
+            // The native stride may have been requested only once, during the planted frames.
+            if (heldFor !== undefined && (turning || settling)
+                && !nativeTravel && !staggered && boss.onGround && boss.life !== 0 && dt > 0) {
+                heldFor += dt;
+                let released = false;
+                const delta = boss.rotation ? (bearing(boss.position, target) - boss.rotation.yaw + 540) % 360 - 180 : 0;
+
+                // A pending hammer is not a committed attack. Even a shallow turn can overrun its stride.
+                if (range <= 5 || combat.current || (!gait && boss.behaviour !== 'Turn')) {
+                    pivotSide = undefined;
+                } else if (turning && command !== name && !gait) {
+                    pivotSide = Math.sign(delta);
+                }
+
+                const crossed = gait && pivotSide !== undefined && (Math.abs(delta) <= 0.5 || pivotSide * delta < 0);
+                const spent = wideTurn && boss.rotation ? !locomotion.stepping : heldFor > 3;
+
+                if (name === 'Z_SettleCrouch') {
+                    released = heldFor >= settleCrouch && actors.play(boss.actor, 0, 'Z_SettleRise', { blend: 8 });
+                } else if (turning ? !locomotion.planted || crossed : heldFor >= settleRise) {
+                    if ((gait || masked) && boss.life && boss.rotation) {
+                        if (Math.abs(delta) <= 30) {
+                            yaw = undefined;
+                            const stride = boss.behaviour === 'Run' ? 'Z_ResumeRun' : 'Walk';
+
+                            released = actors.play(boss.actor, 0, masked ? 'Wait' : stride, { blend: 9, rate: 1 });
+                        } else if (!turning || spent) {
+                            // Correct from the observed heading as soon as the authored pivot stops.
+                            yaw = locomotion.align(boss.rotation.yaw, delta, dt);
+                        }
+                    } else if (!gait && (!turning || (spent && (boss.behaviour === 'Turn' || boss.behaviour === 'Wait')))) {
+                        // A spent wide turn may have no successor queued. Never leave that donor without a body.
+                        released = wideTurn
+                            ? actors.play(boss.actor, 0, 'Wait', { blend: 9 })
+                            : actors.stopAnimation(boss.actor, 0, { blend: 9 });
+                    }
+                }
+
+                if (released) {
+                    heldFor = undefined;
+                    locomotion.endTurn();
+                    yaw = undefined;
+                }
+            }
+
+            // Keep the same absolute reference across queued samples and the crouch-to-rise blend.
+            if (!settling || next || staggered || !boss.onGround || boss.life === 0 || nativeTravel
+                || (name === 'Z_SettleRise' && heldFor === undefined)) {
+                settle = undefined;
+            } else if (boss.rotation && dt > 0 && (settle || heldFor !== undefined)) {
+                settle ??= { root: boss.position, yaw: boss.rotation.yaw };
+                const offset = distance(boss.position, settle.root);
+
+                if (offset > 0.45) {
+                    settle = undefined;
+                } else {
+                    if (offset > 0.001) {
+                        next = { ...settle.root, y: boss.position.y };
+                    } else if (gait && (boss.velocity ? boss.velocity.x !== 0 || boss.velocity.z !== 0 : (boss.speed ?? 0) > 0)) {
+                        // A skipped hold lets the donor advance a full stride three snapshots later.
+                        next = boss.position;
+                    }
+
+                    if (yaw === undefined && boss.rotation.yaw !== settle.yaw
+                        && (name === 'Z_SettleCrouch' || (heldFor !== undefined && heldFor < settleRise))) {
+                        yaw = settle.yaw;
+                    }
+                }
+            }
+
+            if (walking && range > 2.5) {
+                const stride = name === 'Run' ? 0.107 : 0.05;
+                const assist = pursuit.step(boss, boss.position, target, range, stride, dt, locomotion);
+
+                if (typeof assist === 'number') {
+                    yaw = assist;
+                } else {
+                    next = assist;
+                }
+            } else if (wideTurn && locomotion.stepping && yaw !== undefined && !staggered && !next && boss.onGround) {
+                // The walk stride: a pivot steps at the cadence a stalled Walk uses; it does not dash.
+                next = pursuit.pivot(boss, boss.position, yaw, 0.05, dt, locomotion);
+            } else {
+                pursuit.reset();
+                locomotion.stop();
+            }
+
+            if (yaw !== undefined && boss.rotation && boss.onGround && has('actors.setRotation')) {
+                actors.setRotation(boss.actor, { ...boss.rotation, yaw });
+            }
+
+            priorRadius = radius;
+
+            if (next) {
+                // Compare against the adjusted root next update: our own brake isn't native inward travel.
+                if (actors.setPosition(boss.actor, next)) {
+                    priorRadius = distance(next, margitCenter);
+                    pursuit.noteApplied();
+                } else {
+                    pursuit.noteRefusal();
+
+                    if (boss.frame - diagRefusalFrame >= 30) {
+                        diagRefusalFrame = boss.frame;
+                        log.warn('Margit movement refused', key, boss.frame, next);
+                    }
+                }
+            }
+
+            // Keep the existing single bark and marker owner. Never advance old cues on an ambiguous clock.
+            const room = margitRadius - Math.max(distance(target, margitCenter), radius);
+            const progress = spectral.update(boss, target, name, dt, range, room, staggered, locomotion.planted, sample, !!next);
+
+            // The donor can enter its attack even though our pivot cancelled the body request.
+            const blocking = spectral.blockingPivot && (gait || boss.behaviour === 'Turn' || boss.behaviour === 'Wait');
+
+            if (turning && heldFor !== undefined && !staggered && boss.life !== 0 && (masked || blocking)) {
+                blockedOpenerAt = boss.frame + 1;
+            }
+
+            if (progress) {
+                combat.observeSpectral(progress.action, progress.previous, progress.frame);
+            }
+
+            const native = name === 'JumpAttack' && !staggered && !next && !playerDied ? nativeImpact(boss, boss.position) : undefined;
+            const impact = native ?? progress?.impact;
+
+            if (impact && boss.frame - contactFrame > 4) {
+                // Give native hits, guards and spells time to arrive before moving a missed target.
+                clearWave();
+                wave = { center: impact, age: -0.13, staff: native || progress?.action === 3_029 ? name : undefined };
+            }
+
+            if (wave) {
+                const gap = distance(target, wave.center);
+                const space = margitRadius - distance(target, margitCenter) - 0.5;
+                const interrupted = wave.staff && (wave.staff !== name || staggered || boss.life === 0 || playerDied
+                    || (name === 'JumpAttack' ? combat.current?.clock === null : progress?.action !== 3_029));
+
+                // Dodging through the ring clears it for good, including after landing.
+                if (interrupted || !link?.onGround || link.life === 0 || !stance || /Roll|SideStep|BackFlip|Interrupt|StandUp|SlippingDown/.test(stance)
+                    || gap > (wave.staff ? 2 : waveRadius) || Math.abs(target.y - wave.center.y) > 1.25 || space <= 0 || wave.age >= 0.24) {
+                    clearWave();
+                } else {
+                    if (wave.age >= 0 && !(wave.staff && combat.beat === 'J1')) {
+                        if (!wave.staff && !wave.strike) {
+                            wave.strike = run.own(new Strike('maul', target));
+                            wave.strike.landAt(target);
+                            log.info('Margit wave damage', boss.frame, gap, link.life);
+                        }
+
+                        // Link's controller rewrites velocity each frame. Decay the shove over a quarter-second.
+                        const from = gap > 0.05 ? wave.center : boss.position;
+                        const speed = Math.min((wave.staff ? 8 : 16) * (1 - wave.age / 0.24), space / Math.max(dt, 0.05));
+                        const scale = speed / Math.max(0.05, distance(target, from));
+
+                        actors.setVelocity(link.actor, { x: (target.x - from.x) * scale, y: 0, z: (target.z - from.z) * scale });
+                    }
+
+                    wave.age += dt;
+                }
+            }
+
+            if (combat.transforming && progress?.action === 3_026 && progress.frame >= 13 && sample) {
+                flaring = true;
+                rise(boss.position, progress.frame, sample.end);
+            } else if (flaring && !combat.transforming) {
+                flaring = false;
+                clearFlare();
+            }
+
+            const silent = staggered || combat.current?.clock === null || name.startsWith('Z_Margit');
+
+            audio.update(boss.actor, name, silent ? null : rate, progress);
+            const previousCommand = command;
+
+            command = name;
+
+            if (!trace) {
+                return;
+            }
+
+            if (combat.transforming && progress) {
+                if (progress.previous < 0 || (progress.action === 3_026 && progress.previous < 13 && progress.frame >= 13)) {
+                    log.info('Margit transform', key, boss.frame, boss.life, boss.maxLife, name, progress.action,
+                        progress.previous, progress.frame, combat.phase, run.phase);
+                }
+
+                lastTransformFrame = progress.frame;
+            } else if (lastTransformFrame >= 0) {
+                log.info('Margit transform exit', key, boss.frame, name, lastTransformFrame, sample?.frame, run.phase);
+                lastTransformFrame = -1;
+            }
+
+            if (progress && progress.previous < 0) {
+                log.info('Margit spectral entry', key, boss.frame, progress.action, progress.frame, range, room);
+            }
+
+            if (name !== previousCommand) {
+                log.info('staff state', key, boss.frame, previousCommand, name, combat.phase, combat.aggression,
+                    'prior proposal', proposal, 'range', range);
+            }
+
+            // This is a policy comparison against native choices, not an order to the game.
+            proposal = null;
+
+            if (!combat.current && boss.onGround && boss.rotation) {
+                const angle = bearing(boss.position, target) - boss.rotation.yaw;
+
+                proposal = combat.suggest(range, ((angle + 540) % 360) - 180, target.y - boss.position.y, room);
+            }
+        },
+        guarded: contact,
+        damaged: contact,
+        /** Remove attempt-local weapons, rules, observers and audio independently. */
+        clear() {
+            if (cleared) {
+                return;
+            }
+
+            cleared = true;
+            retire(releaseRate);
+            retire(clearFlare);
+            retire(clearWave);
+            pursuit.reset();
+            retire(() => spectral.clear(playerDied || run.stage === 'PlayerDefeated'));
+            retire(() => requests?.off());
+            combat.clear();
+            retire(() => audio.clear());
+        },
+    };
+};

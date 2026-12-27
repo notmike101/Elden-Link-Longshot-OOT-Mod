@@ -1,0 +1,18 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "notmike101/elden-ring-hyrule"
+name = "Margit"
+version = "0.5.0"
+api = "0.1"
+runtime = "js"
+entry = "src/margit.ts"
+description = "Optional field duel. Requires a private asset build before play."
+permissions = ["state.read", "input.read", "actors.read", "actors.animate", "actors.spawn", "actors.remove", "actors.write", "audio", "audio.game", "storage", "content.add", "content.patch", "gfx.world", "ui.hud", "state.write"]
+requires = ["player.state.position", "player.state.life", "player.state.maxLife", "player.state.velocity", "player.actor", "player.target", "player.set", "player.setPosition", "rules.actorLife.add", "rules.damageTaken.add", "rules.damageDealt.add", "input.pad.state", "world.ray", "world.overlap", "actors.list", "actors.died", "actors.spawn", "actors.despawn", "actors.animation", "actors.play", "actors.stopAnimation", "actors.setAnimationRules", "actors.clearAnimationRules", "actors.setAnimRate", "actors.freeze", "actors.damage", "actors.setPosition", "actors.setVelocity", "actors.setVisible", "gfx.model", "gfx.world.model", "audio.load"]
+multiplayer = "host"
+
+[game]
+builds = ["e0f3ccfa"]
+
+
+
+

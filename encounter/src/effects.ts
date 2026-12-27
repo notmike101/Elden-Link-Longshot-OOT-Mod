@@ -1,0 +1,300 @@
+import type { Model, Subscription, WorldShape } from 'longshot';
+import camera from 'longshot/camera';
+import game from 'longshot/game';
+import { model, world } from 'longshot/gfx';
+import log from 'longshot/log';
+import { ray } from 'longshot/world';
+import { margitRadius } from './duel.ts';
+import type { Point } from './duel.ts';
+
+type Shape = ReturnType<typeof world.line>;
+const amber = { color: '#ffcb63', width: 3, occlude: 'fade' as const };
+const ivory = { color: '#fff6bf', width: 1.5, occlude: 'fade' as const };
+
+/** Manage the challenge marker and its floating caption. */
+class Sigil {
+    shapes: Array<Shape> = [];
+    private label?: Shape;
+    private lastText = '';
+    /** Release the ring and caption and forget the last message. */
+    clear() {
+        for (const shape of this.shapes) {
+            shape.release();
+        }
+
+        this.shapes = [];
+        this.label?.release();
+        this.label = undefined;
+        this.lastText = '';
+    }
+
+    /**
+     * Draw two rings with eight radial marks once per placement.
+     *
+     * @param p - Ground position of the invitation.
+     */
+    marker(p: Point) {
+        if (this.shapes.length) {
+            return;
+        }
+
+        const center = { ...p, y: p.y + 0.14 };
+
+        this.shapes.push(world.circle(center, 1.7, amber), world.circle(center, 1.53, ivory));
+
+        for (let i = 0; i < 8; i++) {
+            const a = (i * Math.PI) / 4;
+            const x = Math.sin(a);
+            const z = Math.cos(a);
+
+            this.shapes.push(world.line(
+                { x: p.x + 1.28 * x, y: center.y, z: p.z + 1.28 * z },
+                { x: p.x + 1.84 * x, y: center.y, z: p.z + 1.84 * z },
+                amber,
+            ));
+        }
+    }
+
+    /**
+     * Move the invitation label and update its text only when it changes.
+     *
+     * @param p - Billboard anchor.
+     * @param text - Message shown to the player.
+     */
+    caption(p: Point, text: string) {
+        if (!this.label) {
+            this.label = world.billboard(p, { text, color: '#ffeab1', background: '#141324cb', pixels: 24, occlude: 'fade' });
+        }
+
+        this.label.moveTo(p);
+
+        if (this.lastText !== text) {
+            this.label.setText(text);
+        }
+
+        this.lastText = text;
+    }
+}
+
+type Prop = 'sword' | 'maul' | 'dart' | 'beacon';
+const models = new Map<Prop, Awaited<ReturnType<typeof model>>>();
+
+/**
+ * Load each prop independently so one failed model cannot block the rest.
+ *
+ * @returns Resolves once all four loads have been attempted.
+ */
+async function preload(): Promise<void> {
+    for (const name of ['beacon', 'sword', 'maul', 'dart'] as const) {
+        try {
+            models.set(name, await model(`art/${name}.glb`));
+        } catch (e) {
+            log.error('prop failed', name, String(e));
+        }
+    }
+
+    log.info('props loaded', models.size);
+}
+
+// Three weapon loads plus this serial queue occupy all four initial model slots.
+const propsReady = preload();
+
+/**
+ * Change the opacity of an untinted model.
+ *
+ * @param shape - World instance.
+ * @param opacity - Fraction from zero to one.
+ */
+function fade(shape: WorldShape, opacity: number) {
+    shape.setStyle({ color: `#ffffff${Math.round(255 * opacity).toString(16).padStart(2, '0')}` });
+}
+
+/** Reuse a world model while the requested prop stays the same. */
+class Apparition {
+    private mesh?: Shape;
+    private type?: Prop;
+    /**
+     * Check whether the prop has a world shape.
+     *
+     * @returns True once a mesh has been placed.
+     */
+    get visible(): boolean {
+        return !!this.mesh;
+    }
+
+    /** Release the active mesh and forget its model type. */
+    clear() {
+        this.mesh?.release();
+        this.mesh = undefined;
+        this.type = undefined;
+    }
+
+    /**
+     * Place or update a loaded prop, leaving unloaded models hidden.
+     *
+     * @param type - Model to display.
+     * @param p - World position in metres.
+     * @param yaw - Heading in degrees.
+     * @param pitch - Tilt in degrees.
+     * @param roll - Roll in degrees.
+     * @param scale - Uniform scale factor.
+     */
+    show(type: Prop, p: Point, yaw: number, pitch: number, roll: number, scale: number) {
+        if (type !== this.type) {
+            this.clear();
+        }
+
+        const m = models.get(type);
+
+        if (!m) {
+            return;
+        }
+
+        if (!this.mesh) {
+            this.mesh = world.model(m, p, { yaw, pitch, roll, scale });
+            this.type = type;
+        } else {
+            this.mesh.moveTo(p);
+            this.mesh.setRotation({ yaw, pitch, roll });
+            this.mesh.setScale(scale);
+        }
+    }
+}
+
+/**
+ * Offset the overlapping 40° sheets without opening gaps or moving the collision circle.
+ *
+ * @param i - Sector around the perimeter.
+ * @returns The heading in degrees for both the floor probe and its sheet.
+ */
+function mistYaw(i: number) {
+    return i * 15 + 2.4 * Math.sin(i * 2.4);
+}
+
+/** Place ground-following beacons or the adult field's continuous fog wall. */
+class Boundary {
+    private generation = 0;
+    private lights: Array<Shape> = [];
+    private mist?: Subscription;
+    private veil?: Promise<Model>;
+    /** Invalidate pending ground queries and release the existing beacons. */
+    clear() {
+        this.generation++;
+        this.mist?.off();
+        this.mist = undefined;
+
+        for (const light of this.lights) {
+            light.release();
+        }
+
+        this.lights = [];
+    }
+
+    /**
+     * Seat overlapping, unit-radius curved sheets on the same circle as collision.
+     * Only the near sheets thin when the camera boom passes through the wall.
+     *
+     * @param center - Arena origin.
+     * @param radius - Collision radius in metres.
+     * @param heights - Sampled floor at the middle of each sector.
+     * @param veil - Feathered 40-degree arc, including its overlap.
+     */
+    private fog(center: Point, radius: number, heights: Array<number>, veil: Model) {
+        const panels = heights.map((y, i) => {
+            const yaw = mistYaw(i);
+            const angle = yaw * Math.PI / 180;
+            const point = { ...center, y: y + 0.24 * Math.sin(i * 1.71) };
+            const shape = world.model(veil, point, { yaw, scale: radius, color: '#ffffff00' });
+
+            this.lights.push(shape);
+
+            const density = (i % 2 ? 0.58 : 0.85) + 0.09 * Math.sin(i * 1.32);
+
+            return { shape, point, y: point.y, density, x: Math.sin(angle), z: Math.cos(angle), opacity: 0 };
+        });
+        let age = 0;
+
+        this.mist = game.update.on(({ dt }) => {
+            if (game.state().mode !== 'play') {
+                return;
+            }
+
+            age += dt;
+            const eye = camera.state()?.position;
+            const reveal = Math.min(1, age * 2.5);
+
+            for (const [i, panel] of panels.entries()) {
+                const projection = eye ? (eye.x - center.x) * panel.x + (eye.z - center.z) * panel.z : 0;
+                const opacity = reveal * Math.min(1, Math.max(0.06, (radius - projection - 1.6) / 2.5));
+
+                if (Math.abs(panel.opacity - opacity) > 0.003) {
+                    fade(panel.shape, opacity * panel.density);
+                    panel.opacity = opacity;
+                }
+
+                if (i % 2) {
+                    panel.point.y = panel.y + Math.sin(age * 0.72 + i * 1.2) * 0.38 - 0.24;
+                    panel.shape.moveTo(panel.point);
+                }
+            }
+        });
+    }
+
+    /**
+     * Probe the perimeter and place lights only for the latest request.
+     *
+     * @param center - Centre of the arena.
+     * @param radius - Horizontal radius in metres.
+     * @returns Resolves after placing the lights or discarding a superseded result.
+     */
+    async light(center: Point, radius: number): Promise<void> {
+        this.clear();
+        const generation = this.generation;
+        const fog = radius === margitRadius;
+
+        if (fog) {
+            this.veil ??= propsReady.then(() => model('art/veil.glb'));
+        }
+
+        const hits = await Promise.all(
+            Array.from({ length: 24 }, (_, i) => {
+                const a = (fog ? mistYaw(i) : i * 15) * Math.PI / 180;
+                const x = center.x + radius * Math.sin(a);
+                const z = center.z + radius * Math.cos(a);
+
+                return ray(
+                    { x, y: center.y + 10, z },
+                    { x, y: center.y - 10, z },
+                    { ground: true, characters: false, objects: false },
+                );
+            }),
+        );
+        const veil = fog ? await this.veil : undefined;
+
+        if (generation !== this.generation) {
+            return;
+        }
+
+        if (veil) {
+            this.fog(center, radius, hits.map((hit) => hit?.hit ? hit.position.y : center.y), veil);
+
+            return;
+        }
+
+        const beacon = models.get('beacon');
+
+        for (const h of hits) {
+            if (h?.hit) {
+                const p = h.position;
+
+                this.lights.push(
+                    beacon ? world.model(beacon, p, { scale: 0.87 }) : world.line(p, { ...p, y: p.y + 0.76 }, amber),
+                );
+            }
+        }
+
+        log.info('perimeter', this.lights.length);
+    }
+}
+
+export { Apparition, Boundary, Sigil, fade, propsReady };

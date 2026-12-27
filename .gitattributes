@@ -1,0 +1,2 @@
+# The source release checks byte-for-byte hashes on all platforms.
+* text=auto eol=lf
