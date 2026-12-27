@@ -324,15 +324,16 @@ function attempt(t, range, roll = 0.99) {
      * @param {string} [name] - Body command.
      * @param {number} [action] - Source action suffix.
      * @param {number} [frame] - Source sample.
+     * @param {number} [dt] - Elapsed seconds per sample.
      * @returns {Array<object>} Active rules.
      */
-    const step = (name = 'Walk', action = 0, frame = 0) => {
+    const step = (name = 'Walk', action = 0, frame = 0, dt = 1 / 30) => {
         slot.name = name.startsWith('Z_Margit') && !name.startsWith('Z_MargitStaff') ? 'WeaponAttack' : name;
         boss.frame++;
         clock.translation = { x: frame / 1_000, y: action / 10_000, z: 0 };
         controller.revoke();
         assert.equal(selector, 0, 'unconsumed offers must not hijack a later staff attack');
-        controller.update(boss, target, 1 / 30);
+        controller.update(boss, target, dt);
 
         return rules;
     };
@@ -527,6 +528,73 @@ for (const [phase, expected] of [[1, 'Z_MargitKnife3014'], [2, 'Z_MargitSword303
         step();
         step();
         assert.deepEqual(recoils, [[boss.actor, 0, expected]]);
+    });
+}
+
+/**
+ * Finish a missed J1. The Walk slot arrives one update before its Strafe donor.
+ *
+ * @param {object} t - Test context.
+ * @returns {object} Live attempt and adjustable player state.
+ */
+function landedStrafe(t) {
+    const fight = attempt(t, 2.4);
+    const { step, boss } = fight;
+    const link = { actor: {}, behaviour: 'JumpAttack', onGround: true };
+
+    t.mock.method(api['longshot/player'].default, 'actor', () => link);
+    t.mock.method(api['longshot/player'].default, 'target', () => boss);
+    boss.life = 40;
+    boss.behaviour = 'JumpAttack';
+    step('JumpAttack_St');
+    step('JumpAttack_Lp');
+
+    for (let frame = 0; frame < 77; ++frame) {
+        step('JumpAttack');
+    }
+
+    step('Walk');
+    boss.behaviour = 'Strafe';
+
+    return { ...fight, link };
+}
+
+test('post-J1 Strafe waits for the player punish to finish before using a sustained Walk', (t) => {
+    const { step, boss, link } = landedStrafe(t);
+
+    step();
+    step();
+    link.behaviour = 'LockOnMove';
+    assert.equal(step().find((r) => r.name === 'Walk')?.replace, 'Z_MargitKnife3014');
+    assert.deepEqual(recoils, []);
+    step();
+    step();
+    assert.deepEqual(recoils, [[boss.actor, 0, 'Z_MargitKnife3014']]);
+});
+
+for (const loss of ['donor', 'airborne', 'jumping player', 'dodge', 'phase', 'gap', 'jump']) {
+    test(`post-J1 Strafe cannot reuse a Walk offer across ${loss}`, (t) => {
+        const { step, boss, link, run } = landedStrafe(t);
+
+        link.behaviour = 'LockOnWait';
+        step();
+        boss.behaviour = loss === 'donor' ? 'Walk' : 'Strafe';
+        boss.onGround = loss !== 'airborne';
+        link.onGround = loss !== 'jumping player';
+        link.behaviour = loss === 'dodge' ? 'SideStep' : 'LockOnWait';
+        run.phase = loss === 'phase' ? 2 : 1;
+
+        if (loss === 'gap') {
+            boss.frame++;
+        }
+
+        step(loss === 'jump' ? 'JumpAttack_St' : 'Walk');
+        boss.behaviour = 'Strafe';
+        boss.onGround = true;
+        link.onGround = true;
+        link.behaviour = 'LockOnWait';
+        step();
+        assert.deepEqual(recoils, []);
     });
 }
 
@@ -968,7 +1036,7 @@ for (const outcome of ['stranded', 'native opener', 'reaction', 'air', 'gap', 'd
         step(slot);
         step(slot);
         assert.equal(stop.mock.callCount(), 0);
-        assert.deepEqual(recoils, ['stranded', 'air'].includes(outcome) ? [[boss.actor, 0, 'Wait']] : []);
+        assert.deepEqual(recoils, ['stranded', 'air'].includes(outcome) ? [[boss.actor, 0, 'NoGuardWait']] : []);
     });
 }
 
@@ -1042,8 +1110,8 @@ test('an expired wide Turn returns a waiting donor to idle without clearing the 
     }
 
     assert.equal(stop.mock.callCount(), 0);
-    assert.equal(play.mock.calls[0].arguments[2], 'Wait');
-    assert.deepEqual(recoils, [[boss.actor, 0, 'Wait']]);
+    assert.equal(play.mock.calls[0].arguments[2], 'NoGuardWait');
+    assert.deepEqual(recoils, [[boss.actor, 0, 'NoGuardWait']]);
 });
 
 test('a new pivot has its own watchdog and cannot release a dying or attacking donor', (t) => {
@@ -1068,7 +1136,7 @@ test('a new pivot has its own watchdog and cannot release a dying or attacking d
         step('QuickTurn');
     }
 
-    assert.deepEqual(recoils, [[boss.actor, 0, 'Wait']]);
+    assert.deepEqual(recoils, [[boss.actor, 0, 'NoGuardWait']]);
 
     for (const behaviour of ['JumpAttack', 'BackStep', 'BasicAttack', 'BigDamageBack', 'Run']) {
         boss.behaviour = behaviour;
@@ -1080,7 +1148,7 @@ test('a new pivot has its own watchdog and cannot release a dying or attacking d
         }
     }
 
-    assert.deepEqual(recoils, [[boss.actor, 0, 'Wait']]);
+    assert.deepEqual(recoils, [[boss.actor, 0, 'NoGuardWait']]);
     assert.equal(stop.mock.callCount(), 0);
 });
 
@@ -1743,6 +1811,26 @@ for (const frame of [83, 84, 104]) {
 }
 
 for (const donor of ['BasicAttack', 'ConsecutiveAttack']) {
+    test(`a spent volley returns ${donor} to native pursuit when Link retreats beyond attack range`, (t) => {
+        const { step, boss, target } = volley(t, 6.8);
+        const release = t.mock.method(actors, 'stopAnimation', () => true);
+
+        boss.behaviour = donor;
+        boss.life = 40;
+        step('Z_MargitThrow', 3_017, 5);
+        step('Z_MargitThrow', 3_017, 71);
+        target.z = boss.position.z + 11;
+
+        for (let tick = 0; tick < 30; tick++) {
+            assert.ok(!step().some((rule) => rule.replace), 'do not bypass the dagger cooldown');
+        }
+
+        assert.equal(release.mock.callCount(), 1);
+        step('Run');
+        step('JumpAttack_St');
+        assert.deepEqual(recoils, [[boss.actor, 0, 'Walk']]);
+    });
+
     test(`contact on 3000 releases one owned ${donor} Walk only when the sword is in range`, (t) => {
         const { step, boss, target, run, controller } = staffOpener(t, 3_000, 3);
 
@@ -1773,6 +1861,39 @@ for (const donor of ['BasicAttack', 'ConsecutiveAttack']) {
     });
 }
 
+test('a late first pose cannot pin an unconfirmed attack to an unowned Walk', (t) => {
+    const { step, boss } = volley(t, 6.8);
+
+    boss.behaviour = 'BasicAttack';
+    boss.life = 40;
+    step('Z_MargitThrow', 3_017, 71);
+    assert.deepEqual(recoils, []);
+});
+
+test('an expired cane recovery waits for support when the player is out of reach', (t) => {
+    const { step, boss, target } = staffOpener(t, 3_000, 3);
+    const release = t.mock.method(actors, 'stopAnimation', () => true);
+
+    boss.behaviour = 'ConsecutiveAttack';
+    boss.life = 35;
+    step('Z_MargitStaff3000', 3_000, 72);
+    target.y += 1;
+
+    for (let tick = 1; tick < 12; tick++) {
+        step();
+    }
+
+    boss.onGround = false;
+    step();
+    assert.equal(release.mock.callCount(), 0);
+    boss.onGround = true;
+    step();
+    step('');
+    step('');
+    assert.equal(release.mock.callCount(), 1);
+    assert.deepEqual(recoils.map((entry) => entry[2]), ['Walk', 'NoGuardWait']);
+});
+
 test('an expired staff reservation still releases its recovery Walk and fills a delayed vacancy only once', (t) => {
     const { step, boss } = staffOpener(t);
 
@@ -1787,7 +1908,7 @@ test('an expired staff reservation still releases its recovery Walk and fills a 
     step('');
     step('');
     step();
-    assert.deepEqual(recoils.map((entry) => entry[2]), ['Walk', opener, 'Walk']);
+    assert.deepEqual(recoils.map((entry) => entry[2]), ['Walk', opener, 'NoGuardWait']);
 });
 
 for (const ticks of [1, 8]) {
@@ -2686,7 +2807,127 @@ test('pressured native landing keeps the live clip at normal speed, then recover
     assert.equal(clear.mock.callCount(), 1);
 });
 
-test('a held shield shortens only its own recoil and a second hold draws the phase-one counter', (t) => {
+test('native A4 protects the shield contact without displacing damage, death or retreat', (t) => {
+    const { step, boss } = attempt(t, 3);
+    const game = api['longshot/game'].default;
+
+    game.flags = {
+        /**
+         * Report a shield for this attempt.
+         *
+         * @returns {string} Equipped shield.
+         */
+        text: () => 'Weapon_Shield_Hylia',
+    };
+    t.after(() => {
+        delete game.flags;
+    });
+    t.mock.method(api['longshot/input'].pad, 'state', () => ({ connected: true, buttons: { zr: true } }));
+    t.mock.method(api['longshot/player'].default, 'actor', () => ({ onGround: true, behaviour: 'LockOnWait' }));
+
+    for (let frame = 0; frame < 48; frame++) {
+        const rules = step('WeaponAttackChance');
+        const blocked = rules.filter((r) => r.cancel);
+
+        assert.ok(rules.length <= 16);
+        assert.deepEqual(blocked, frame >= 34 && frame < 42 ? [{ key: boss.key, name: 'Repel', slot: 0, cancel: true }] : []);
+    }
+});
+
+for (const [action, frame] of [[3_000, 37], [3_006, 45], [3_011, 23], [3_025, 27], [3_034, 86]]) {
+    test(`a braced shield keeps ${action} playing through the cane contact only`, (t) => {
+        const { step, boss, controller, run } = attempt(t, 3, 0);
+        const move = spectral.find((row) => row.action === action);
+        const input = { connected: true, buttons: { zr: false } };
+        const link = { onGround: true, behaviour: 'LockOnWait' };
+        const game = api['longshot/game'].default;
+        let shield = 'Weapon_Shield_Hylia';
+
+        game.flags = {
+            /**
+             * Report the equipped shield independently of the guard button.
+             *
+             * @param {string} flag - Equipment slot.
+             * @returns {string} Equipped shield or empty slot.
+             */
+            text: (flag) => flag === 'PlayerStatus.EquipShield' ? shield : '',
+        };
+        t.after(() => {
+            delete game.flags;
+        });
+        t.mock.method(api['longshot/input'].pad, 'state', () => input);
+        t.mock.method(api['longshot/player'].default, 'actor', () => link);
+
+        if (action === 3_025) {
+            controller.phaseTwo();
+        } else {
+            run.phase = move.minimumPhase;
+            t.mock.method(StaffCombat.prototype, 'offer', () => move);
+        }
+
+        step();
+        /**
+         * Inspect the actor-specific recoil rule during contact.
+         *
+         * @returns {object | undefined} Rule protecting this attack only.
+         */
+        const repelled = () => step(move.command, action, frame).find((r) => r.name === 'Repel' && r.cancel);
+
+        assert.ok(!repelled(), 'lock-on alone is not a block');
+        input.buttons.zr = true;
+        boss.onGround = action !== 3_006;
+        assert.deepEqual(repelled(), { key: boss.key, name: 'Repel', slot: 0, cancel: true });
+        boss.onGround = true;
+        boss.behaviour = 'BackStep';
+        assert.ok(!repelled());
+        boss.behaviour = 'BasicAttack';
+        link.behaviour = 'SideStep';
+        assert.ok(repelled(), 'the grounded end of a shielded sidestep can still block');
+        link.onGround = false;
+        assert.ok(!repelled(), 'never suppress recoil for a sidehop in flight');
+        link.onGround = true;
+        input.buttons.zr = false;
+        assert.ok(!repelled(), 'an unguarded step is not a block');
+        input.buttons.zr = true;
+        link.behaviour = 'BackFlip';
+        assert.ok(!repelled());
+        link.behaviour = 'LockOnWait';
+        shield = '';
+        assert.ok(!repelled());
+        shield = 'Weapon_Shield_Hylia';
+
+        if (action === 3_025) {
+            boss.behaviour = 'InterruptRepelled';
+            step(move.command, action, frame + 1);
+            controller.guarded({ type: 'Player', sourceKey: boss.key, ownerKey: boss.key, reaction: 'held', frame: boss.frame });
+        }
+
+        const recovery = step(move.command, action, frame + 6);
+
+        assert.ok(!recovery.some((r) => r.cancel && /Repel|Damage|GuardShock|Die/.test(r.name)));
+        assert.deepEqual(recoils, [], 'do not replay a strike after guard');
+
+        if (action === 3_025) {
+            step(move.command, action, 68);
+            assert.deepEqual(recoils, [[boss.actor, 0, 'Z_MargitHammer3026']], 'finish the setup without a retry');
+        }
+    });
+}
+
+test('a repelled cane leaves the non-looping body to finish instead of pinning the donor in Walk', (t) => {
+    const { step, boss } = attempt(t, 3);
+    const move = spectral.find((row) => row.action === 3_000);
+
+    t.mock.method(StaffCombat.prototype, 'offer', () => move);
+    step();
+    step(move.command, move.action, 37);
+    boss.behaviour = 'InterruptRepelled';
+    step(move.command, move.action, 38);
+    step(move.command, move.action, move.recover);
+    assert.deepEqual(recoils, []);
+});
+
+test('held shield contact keeps native recoil speed and a second hold draws the phase-one counter', (t) => {
     const { step, controller, boss } = attempt(t, 3, 0);
     const rates = t.mock.method(actors, 'setAnimRate');
     const clear = t.mock.method(actors, 'clearAnimRate');
@@ -2697,11 +2938,10 @@ test('a held shield shortens only its own recoil and a second hold draws the pha
     controller.guarded({ ...held, frame: boss.frame });
     step('Repel');
     step('Repel');
-    assert.equal(rates.mock.callCount(), 1);
-    assert.ok(rates.mock.calls[0].arguments[2] > 1);
+    assert.equal(rates.mock.callCount(), 0);
     step('BigDamageBack');
-    assert.equal(clear.mock.callCount(), 1);
-    assert.equal(rates.mock.callCount(), 1, 'do not speed up the actual punish opening');
+    assert.equal(clear.mock.callCount(), 0);
+    assert.equal(rates.mock.callCount(), 0, 'do not speed up the actual punish opening');
     controller.guarded({ ...held, frame: boss.frame });
     assert.equal(step()[0].replace, 'Z_MargitStaff3021');
     assert.deepEqual(recoils, []);
@@ -2958,12 +3198,30 @@ function heat(controller, step) {
 }
 
 for (const attack of ['JumpAttack', 'Z_MargitStaff3029']) {
-    for (const result of ['miss', 'guard', 'direct', 'roll', 'air', 'out of range', 'interrupted']) {
+    for (const result of ['miss', 'guard', 'direct', 'roll', 'air', 'out of range', 'interrupted',
+        'wall', 'no floor', 'late dodge', 'late guard', 'no feedback']) {
         test(`${attack} delivers one short non-damaging shove on a supported miss: ${result}`, async (t) => {
             const native = attack === 'JumpAttack';
             const { step, boss, target, controller } = attempt(t, 7.8, 0.2);
-            const link = { actor: {}, behaviour: 'LockOnMove', onGround: true, life: 12 };
-            const push = t.mock.method(actors, 'setVelocity', () => true);
+            const link = { actor: {}, key: 'link', behaviour: 'LockOnWait', onGround: true, life: 12 };
+            const velocity = t.mock.method(actors, 'setVelocity', () => true);
+            const move = actors.setPosition;
+            const pushes = [];
+            const queue = [];
+
+            t.mock.method(actors, 'setPosition', (actor, position, options) => {
+                if (actor !== link.actor) {
+                    return move(actor, position, options);
+                }
+
+                assert.ok(!options?.exact && !queue.length, 'never teleport or stack displacements');
+                assert.ok(position.y === target.y && Math.abs(position.x - target.x) < 0.001);
+                assert.ok(position.z > target.z && position.z <= target.z + 0.135);
+                pushes.push(position);
+                queue.push({ frame: boss.frame + 3, position });
+
+                return true;
+            });
             const mark = { ...target };
 
             t.mock.method(api['longshot/player'].default, 'actor', () => link);
@@ -2975,9 +3233,11 @@ for (const attack of ['JumpAttack', 'Z_MargitStaff3029']) {
                 mark.z = boss.position.z + 0.05;
                 step('JumpAttack_St');
                 step('JumpAttack_Lp');
+                boss.onGround = false;
+                step(attack);
+                boss.onGround = true;
                 step(attack);
                 await setImmediate();
-                step(attack);
                 step(attack);
             } else {
                 step('BackStep');
@@ -2990,17 +3250,28 @@ for (const attack of ['JumpAttack', 'Z_MargitStaff3029']) {
 
             assert.deepEqual(staffMarks, []);
             Object.assign(target, mark);
-            target.z += result === 'out of range' ? 2.1 : 1;
+            target.z += result === 'out of range' ? 2.1 : 1.65;
             link.onGround = result !== 'air';
-            link.behaviour = result === 'roll' ? 'RollingAttack' : 'LockOnMove';
-            step(attack, 3_029, 55);
+            link.behaviour = result === 'roll' ? 'RollingAttack' : 'LockOnWait';
+            step(attack, 3_029, 55, 1 / 60);
             assert.deepEqual(staffMarks, [mark]);
-            assert.equal(push.mock.callCount(), 0);
+            assert.deepEqual(pushes, []);
             link.onGround = true;
-            link.behaviour = 'LockOnMove';
+            link.behaviour = 'LockOnWait';
             const slot = result === 'interrupted' ? 'BigDamageBack' : attack;
 
-            step(slot, 3_029, 56);
+            if (result === 'wall') {
+                host.shotRay = { hit: true, kind: 'object' };
+            } else if (result === 'no floor') {
+                /**
+                 * A drop beyond the supported impact point.
+                 *
+                 * @returns {null} No floor.
+                 */
+                host.floorProbe = () => null;
+            }
+
+            step(slot, 3_029, 56, 1 / 60);
             const contact = { type: 'Player', frame: boss.frame, sourceKey: boss.key, ownerKey: boss.key };
 
             if (result === 'guard') {
@@ -3009,23 +3280,31 @@ for (const attack of ['JumpAttack', 'Z_MargitStaff3029']) {
                 controller.damaged({ ...contact, amount: 8 });
             }
 
-            for (let i = 57; i <= 75; ++i) {
-                step(slot, 3_029, i);
+            for (let i = 57; i <= 83; ++i) {
+                if (result !== 'no feedback' && queue[0]?.frame === boss.frame + 1) {
+                    Object.assign(target, queue.shift().position);
+                }
+
+                link.behaviour = result === 'late dodge' && i === 64 ? 'BackFlip' : 'LockOnWait';
+
+                if (result === 'late guard' && i === 64) {
+                    controller.guarded({ ...contact, frame: boss.frame, reaction: 'held' });
+                }
+
+                step(slot, 3_029, i, 1 / 60);
+                await setImmediate();
             }
 
             await setImmediate();
             assert.deepEqual(staffMarks, [mark]);
             assert.equal(live.size, 0, 'native contact alone owns staff damage');
-            const pushes = push.mock.calls.map(({ arguments: args }) => {
-                assert.equal(args[0], link.actor);
-
-                return args[1];
-            });
+            assert.equal(velocity.mock.callCount(), 0, 'do not compound a controller step with velocity');
 
             if (result === 'miss') {
-                assert.ok(pushes.length > 1 && pushes.length < 10);
-                assert.ok(pushes.every((v, i) => v.y === 0 && Math.abs(v.x) < 0.001 && v.z > 0 && v.z <= 8
-                    && (!i || v.z < pushes[i - 1].z)));
+                assert.ok(pushes.length > 1);
+                assert.ok(target.z - mark.z > 1.8 && target.z - mark.z <= 2.001);
+            } else if (result === 'no feedback') {
+                assert.equal(pushes.length, 1, 'do not shove twice while the prior write is pending');
             } else {
                 assert.deepEqual(pushes, []);
             }
@@ -3055,6 +3334,13 @@ for (const loss of ['gap', 'no floor', 'death', 'air', 'exit']) {
 
         for (let i = 0; i < 8; ++i) {
             step(loss === 'exit' ? 'Repel' : 'JumpAttack');
+        }
+
+        if (loss === 'exit') {
+            // A second J1 cannot inherit the abandoned probe, even at the same root.
+            for (let i = 0; i < 5; ++i) {
+                step('JumpAttack');
+            }
         }
 
         assert.deepEqual(staffMarks, []);
@@ -3281,6 +3567,108 @@ for (const chained of [false, true]) {
         assert.equal(recoils.at(-1)[2], 'Z_SettleCrouch');
         held(step('Z_SettleCrouch'), true);
         impacts.length = 0;
+    });
+}
+
+for (const [action, range, lock, launch, descent, impact] of [
+    [3_026, 2.82, 65, 85, 123, 129], [3_027, 7.4, 10, 15, 52, 58], [3_029, 8, 12, 15, 51, 55],
+]) {
+    test(`supported ${action} descent releases Fall at impact and Land on ground feedback`, async (t) => {
+        const { step, boss, controller, run, target } = attempt(t, range, action === 3_027 ? hammerRoll : 0.2);
+        const command = action === 3_029 ? 'Z_MargitStaff3029' : `Z_MargitHammer${action}`;
+
+        boss.life = 25;
+
+        if (action === 3_026) {
+            heat(controller, step);
+            boss.behaviour = 'InterruptRepelled';
+            target.z = boss.position.z + 3.75;
+        } else {
+            run.phase = action === 3_027 ? 2 : 1;
+            step('BackStep');
+            step('Wait');
+        }
+
+        const windup = step(command, action, lock);
+
+        assert.ok(!windup.some((rule) => /^(Fall|Land)$/.test(rule.name) && rule.cancel));
+        await setImmediate();
+
+        if (action === 3_026) {
+            step(command, action, 81);
+            controller.damaged({ type: 'Player', sourceKey: boss.key, ownerKey: boss.key, amount: 4, frame: boss.frame });
+        }
+
+        step(command, action, launch);
+        boss.onGround = false;
+
+        for (let frame = descent; frame < impact; frame++) {
+            const rules = step(command, action, frame);
+
+            for (const name of ['Fall', 'Land']) {
+                assert.ok(rules.some((rule) => rule.name === name && rule.key === boss.key && rule.slot === 0 && rule.cancel),
+                    `${name} at ${frame}`);
+            }
+
+            assert.ok(!rules.some((rule) => rule.cancel && /Die|BigDamage|GuardShock|Repel|BackStep|JumpAttack/.test(rule.name)));
+        }
+
+        boss.behaviour = 'InterruptFall';
+        const landed = step(command, action, impact);
+
+        assert.ok(!landed.some((rule) => rule.name === 'Fall' && rule.cancel));
+        assert.ok(landed.some((rule) => rule.name === 'Land' && rule.cancel));
+        boss.onGround = true;
+        const recovered = step(command, action, impact + 1);
+
+        assert.ok(!recovered.some((rule) => /^(Fall|Land)$/.test(rule.name) && rule.cancel));
+
+        if (action === 3_026) {
+            step(command, action, 199);
+            assert.equal(recoils.at(-1)[2], 'Z_SettleCrouch');
+        }
+
+        assert.equal(action === 3_029 ? staffMarks.length : impacts.length, 1);
+    });
+}
+
+for (const loss of ['no floor', 'unsupported takeoff', 'refused movement', 'death', 'lost clock', 'below footing']) {
+    test(`a leap leaves native falling alone after ${loss}`, async (t) => {
+        const { step, boss, controller } = attempt(t, 6.5);
+
+        boss.life = 25;
+        controller.phaseTwo();
+        step();
+
+        if (loss === 'no floor') {
+            /**
+             * Simulate a landing probe over open air.
+             *
+             * @returns {null} No ground beneath the committed landing.
+             */
+            host.floorProbe = () => null;
+        }
+
+        step('WeaponAttack', 3_026, 65);
+        await setImmediate();
+        boss.onGround = loss !== 'unsupported takeoff';
+        step('WeaponAttack', 3_026, 85);
+        boss.onGround = false;
+
+        if (loss === 'refused movement') {
+            t.mock.method(actors, 'setPosition', () => false);
+        }
+
+        if (loss === 'below footing') {
+            boss.position = { ...boss.position, y: margitCenter.y - 2 };
+        }
+
+        boss.life = loss === 'death' ? 0 : 25;
+        const rules = step('WeaponAttack', loss === 'lost clock' ? 3_027 : 3_026, 123);
+
+        assert.ok(!rules.some((rule) => /^(Fall|Land|Die)$/.test(rule.name) && rule.cancel));
+        step('Fall');
+        assert.deepEqual(impacts, []);
     });
 }
 

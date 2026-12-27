@@ -38,11 +38,11 @@ QA_SOURCES = VIDEO_SOURCES | {
     'src/main.ts': 'b85ac98b9a7380760c5caa219ce202cd6719470f70d63db8d69ad529c2fad169',
     'src/margit-audio.ts': 'f0000d6ca233a54083c9ac12406fe4d06bd8f70ac576f55a8330c5ddd9511736',
     'src/margit-combat.ts': '3b66af10a5ec3b66ab4e065892ff1591965c6df72fc5b0b518939e530cb83467',
-    'src/margit-controller.ts': '961cd7f07a1f38929573be63984e7c040aa5a07bd7aed205aff1ff039a5741ab',
+    'src/margit-controller.ts': '790d7d5cde5e5f2d2c2f894a70088d79c3825b2341aa01007835932929f4b207',
     'src/margit-motion.ts': '152a0e40a844d8a34ad3f31635a846788c1187de1ff989dec2f7c3f612413d07',
     'src/margit-moves.ts': '77bded7a2bd68efc05581a465ccc9984da01986062ccec3a6fe6fcec79de9aee',
     'src/margit-shots.ts': '5754a605ab8e7983707b5ad5f32682cb14f50816a3b61a3f46b4d3d64b733b22',
-    'src/margit-spectral.ts': 'a1c67e6170f9da10800a9d8731a5d3b601c9857026b51b7af7640f1c59bc770b',
+    'src/margit-spectral.ts': 'f4c378330192eff879aa9c0dd85c2e2b574f7db9100386685a26ff55082e1a20',
     'src/margit-vfx.ts': '44656edf0033db15cdbecbd49a09dff83a290b70312267a1319b84e5c83aa517',
     'src/margit.ts': 'da9343e89a2d1404d3b1faba3b217e11ebc9296ca1caaf9ba0461fba43b7fd1d',
 }

@@ -143,7 +143,7 @@ async function footing(origin: Point, goal: Point, key: string) {
         ray({ ...origin, y: top.y }, top, { ignore: key, player: true, water: true }),
     ]);
 
-    if (floor && obstacle && !obstacle.hit) {
+    if (floor && obstacle?.hit === false && !obstacle.inside) {
         return floor;
     }
 }
@@ -486,10 +486,16 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
     const locomotion = new Locomotion();
     let guarded = 0;
     let guardFrame = -1;
-    let heldFrame = -Infinity;
     let contactFrame = -Infinity;
     let landing: { origin: Point; point?: Point } | undefined;
-    let wave: { center: Point; age: number; staff?: string; strike?: Strike } | undefined;
+    let wave: {
+        center: Point;
+        age: number;
+        staff?: string;
+        strike?: Strike;
+        step?: { origin: Point; goal?: Point };
+        expected?: Point;
+    } | undefined;
     let stalledWalk = 0;
     let passive = 0;
     let anchor: Point | undefined;
@@ -524,9 +530,8 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
      *
      * @param actor - Body owning the staff string.
      * @param name - Observed body command.
-     * @param frame - Native update number.
      */
-    function paceStaff(actor: Actor, name: string, frame: number) {
+    function paceStaff(actor: Actor, name: string) {
         const entering = name !== command;
         const string = combat.current;
 
@@ -534,11 +539,9 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
             releaseRate();
         }
 
-        // Held shields can report after the first Repel sample. Never shorten real poise damage.
-        const shield = name === 'Repel' && frame - heldFrame <= 2;
         const wait = command === 'JumpAttack' && name === 'NoGuardWait';
 
-        if ((shield || wait) && !paced && actors.setAnimRate(actor, 0, 1.35)) {
+        if (wait && !paced && actors.setAnimRate(actor, 0, 1.35)) {
             paced = actor;
             pace = 1.35;
         }
@@ -626,6 +629,45 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
     }
 
     /**
+     * Link rewrites velocity during lock-on. Move only along a freshly checked short lane,
+     * and wait for the observed root before requesting another step.
+     *
+     * @param link - Grounded player.
+     * @param target - Current root.
+     * @param from - Shock origin.
+     * @param reach - Available travel this tick.
+     */
+    function slide(link: ActorInfo, target: Point, from: Point, reach: number) {
+        if (!wave || reach <= 0 || (wave.expected && distance(wave.expected, target) > 0.01)) {
+            return;
+        }
+
+        const step = wave.step;
+
+        if (!step) {
+            const scale = Math.min(0.13, reach) / Math.max(0.05, distance(target, from));
+            const goal = { x: target.x + (target.x - from.x) * scale, y: target.y, z: target.z + (target.z - from.z) * scale };
+            const probe: NonNullable<typeof wave.step> = { origin: target };
+
+            wave.step = probe;
+            footing(target, goal, link.key).then((floor) => {
+                if (floor && Math.abs(floor.y - target.y) <= 0.08) {
+                    probe.goal = goal;
+                }
+            }, (error) => log.warn('Margit staff footing', String(error)));
+        } else if (distance(step.origin, target) > 0.01 || Math.abs(step.origin.y - target.y) > 0.01) {
+            clearWave();
+        } else if (step.goal) {
+            if (actors.setPosition(link.actor, step.goal)) {
+                wave.expected = step.goal;
+                wave.step = undefined;
+            } else {
+                clearWave();
+            }
+        }
+    }
+
+    /**
      * Resolve each released dagger before checking native staff contact windows.
      *
      * @param e - Encounter-filtered contact.
@@ -698,10 +740,6 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
         if (e.type !== 'Player' || e.sourceKey !== key || e.ownerKey !== key
             || ('nayrusLove' in e && e.nayrusLove)) {
             return;
-        }
-
-        if (outcome === 'held') {
-            heldFrame = e.frame;
         }
 
         const beat = combat.contact(e.frame, outcome);
@@ -851,7 +889,7 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
             const radius = distance(boss.position, margitCenter);
 
             if (!staggered) {
-                paceStaff(boss.actor, name, boss.frame);
+                paceStaff(boss.actor, name);
             }
 
             let next = containment(boss.position, target, range, radius, priorRadius, name, boss.onGround, dt);
@@ -923,7 +961,7 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
                             yaw = undefined;
                             const stride = boss.behaviour === 'Run' ? 'Z_ResumeRun' : 'Walk';
 
-                            released = actors.play(boss.actor, 0, masked ? 'Wait' : stride, { blend: 9, rate: 1 });
+                            released = actors.play(boss.actor, 0, masked ? 'NoGuardWait' : stride, { blend: 9, rate: 1 });
                         } else if (!turning || spent) {
                             // Correct from the observed heading as soon as the authored pivot stops.
                             yaw = locomotion.align(boss.rotation.yaw, delta, dt);
@@ -931,7 +969,7 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
                     } else if (!gait && (!turning || (spent && (boss.behaviour === 'Turn' || boss.behaviour === 'Wait')))) {
                         // A spent wide turn may have no successor queued. Never leave that donor without a body.
                         released = wideTurn
-                            ? actors.play(boss.actor, 0, 'Wait', { blend: 9 })
+                            ? actors.play(boss.actor, 0, 'NoGuardWait', { blend: 9 })
                             : actors.stopAnimation(boss.actor, 0, { blend: 9 });
                     }
                 }
@@ -1008,7 +1046,8 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
 
             // Keep the existing single bark and marker owner. Never advance old cues on an ambiguous clock.
             const room = margitRadius - Math.max(distance(target, margitCenter), radius);
-            const progress = spectral.update(boss, target, name, dt, range, room, staggered, locomotion.planted, sample, !!next);
+            const guardStance = (waiting || stance === 'SideStep') && link?.onGround === true && !playerDied;
+            const progress = spectral.update(boss, target, name, dt, range, room, staggered, locomotion.planted, sample, !!next, guardStance);
 
             // The donor can enter its attack even though our pivot cancelled the body request.
             const blocking = spectral.blockingPivot && (gait || boss.behaviour === 'Turn' || boss.behaviour === 'Wait');
@@ -1041,22 +1080,29 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
                     || gap > (wave.staff ? 2 : waveRadius) || Math.abs(target.y - wave.center.y) > 1.25 || space <= 0 || wave.age >= 0.24) {
                     clearWave();
                 } else {
-                    if (wave.age >= 0 && !(wave.staff && combat.beat === 'J1')) {
+                    const age = wave.age;
+
+                    wave.age += dt;
+
+                    if (age >= 0 && !(wave.staff && combat.beat === 'J1')) {
+                        const from = gap > 0.05 ? wave.center : boss.position;
+                        const decay = 1 - age / 0.24;
+
                         if (!wave.staff && !wave.strike) {
                             wave.strike = run.own(new Strike('maul', target));
                             wave.strike.landAt(target);
                             log.info('Margit wave damage', boss.frame, gap, link.life);
                         }
 
-                        // Link's controller rewrites velocity each frame. Decay the shove over a quarter-second.
-                        const from = gap > 0.05 ? wave.center : boss.position;
-                        const speed = Math.min((wave.staff ? 8 : 16) * (1 - wave.age / 0.24), space / Math.max(dt, 0.05));
-                        const scale = speed / Math.max(0.05, distance(target, from));
+                        if (wave.staff) {
+                            slide(link, target, from, Math.min(8 * dt * decay, space, 2 - gap));
+                        } else {
+                            const speed = Math.min(16 * decay, space / Math.max(dt, 0.05));
+                            const scale = speed / Math.max(0.05, distance(target, from));
 
-                        actors.setVelocity(link.actor, { x: (target.x - from.x) * scale, y: 0, z: (target.z - from.z) * scale });
+                            actors.setVelocity(link.actor, { x: (target.x - from.x) * scale, y: 0, z: (target.z - from.z) * scale });
+                        }
                     }
-
-                    wave.age += dt;
                 }
             }
 

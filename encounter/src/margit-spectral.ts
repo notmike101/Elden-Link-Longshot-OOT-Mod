@@ -1,7 +1,9 @@
 import { has } from 'longshot';
 import type { ActorInfo, AnimationRule, BoneState, Rotation } from 'longshot';
 import actors from 'longshot/actors';
+import game from 'longshot/game';
 import { model, world } from 'longshot/gfx';
+import { pad } from 'longshot/input';
 import log from 'longshot/log';
 import { ray } from 'longshot/world';
 
@@ -31,6 +33,45 @@ const leapHandoffs = handoffs.filter((name) => name !== 'Run');
 const blendFrames = 6;
 // These continuation commands occupy directly playable slots in the private graph.
 const directStaff = new Set([3_005, 3_011, 3_012, 3_020]);
+// Light cane contact intervals on the confirmed private clock, not extra damage windows.
+const caneContacts: Partial<Record<number, ReadonlyArray<number>>> = {
+    3_000: [35, 40], 3_001: [45, 49], 3_005: [35, 40], 3_006: [43, 49], 3_007: [43, 48],
+    3_010: [48, 57], 3_011: [21, 25], 3_016: [25, 30], 3_018: [28, 34, 50, 53],
+    3_019: [28, 32, 58, 62], 3_022: [34, 40, 80, 85], 3_023: [48, 51], 3_025: [26, 30],
+    3_034: [45, 50, 84, 89],
+};
+
+/**
+ * Match the next update to an active light hit, not the rest of the swing.
+ *
+ * @param action - Confirmed attack.
+ * @param frame - Clip frame just sampled.
+ * @returns Whether this cane can contact a shield.
+ */
+function caneActive(action: number, frame: number) {
+    const windows = caneContacts[action];
+
+    if (windows) {
+        for (let i = 0; i < windows.length; i += 2) {
+            if (frame >= windows[i] - 1 && frame < windows[i + 1]) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+/**
+ * The guard callback arrives after Repel. Check the shield before the next native contact.
+ *
+ * @returns Whether Link is holding guard with a shield equipped.
+ */
+function braced() {
+    const input = pad.state();
+
+    return input.connected && input.buttons.zr && has('game.flags.text') && !!game.flags.text('PlayerStatus.EquipShield');
+}
 
 /**
  * Load the same grip-local meshes used for the baked collision alignment.
@@ -177,16 +218,23 @@ export class SpectralCombat {
     private rules?: ReturnType<typeof bodyRules>;
     private staggerRules?: ReturnType<typeof bodyRules>;
     private plantRules?: ReturnType<typeof bodyRules>;
+    private readonly shieldRules: Partial<Record<'single' | 'strike' | 'setup', Array<AnimationRule>>> = {};
     private readonly pivotRules: Partial<Record<keyof typeof turnPlayback, Array<AnimationRule>>> = {};
     private transformRules?: ReturnType<typeof bodyRules>;
+    private landingRules?: Array<AnimationRule>;
+    private flightRules?: Array<AnimationRule>;
     private pending?: SpectralAction;
     private staffHandoff?: 'issued' | { rules: Array<AnimationRule>; phase: number };
     private blending = 0;
     private missingPose = false;
     private landingWalk = 0;
+    private landingDonor?: ActorInfo['behaviour'];
     private linked = false;
     private stride = false;
-    private recovery?: { donor: ActorInfo['behaviour']; phase: number; frame: number; setup: boolean; vacancyUntil?: number };
+    private recovery?: {
+        donor: ActorInfo['behaviour']; phase: number; frame: number; setup: boolean; releaseAt?: number; vacancyUntil?: number;
+    };
+
     private resumeTurn = false;
     blockingPivot = false;
     private interrupted = false;
@@ -577,9 +625,10 @@ export class SpectralCombat {
      * @param boss - Attempt-owned actor.
      * @param move - Optional opener; absent during attacks and recovery.
      * @param [range] - Separation for the donor's running jump decision.
+     * @param [shield] - Preserve the native single swing through a shield contact.
      * @returns Whether an opener can replace the next grounded stride.
      */
-    private arm(boss: ActorInfo, move?: SpectralAction, range = 0) {
+    private arm(boss: ActorInfo, move?: SpectralAction, range = 0, shield = false) {
         const attacks = move && leaps[move.action] && range > closeReversal ? leapEntries : transitions;
         const exits = this.combat.current?.action.id === 'jump' ? landingExits : turns;
         const requests = move?.action === 3_024 ? exits : attacks;
@@ -598,7 +647,16 @@ export class SpectralCombat {
             this.ruleEntries = requests;
         }
 
-        this.armed = actors.setAnimationRules(this.rules);
+        let rules = this.rules;
+
+        if (shield) {
+            this.shieldRules.single ??= rules.map((rule) => rule.name === 'Repel'
+                ? { key: boss.key, slot: 0, name: 'Repel', cancel: true }
+                : rule);
+            rules = this.shieldRules.single;
+        }
+
+        this.armed = actors.setAnimationRules(rules);
 
         if (this.armed) {
             this.offered = move;
@@ -687,27 +745,47 @@ export class SpectralCombat {
      * @param key - Attempt-owned body.
      * @param [protectedTake] - A transition, leap or settle owns the pose through voluntary taunts.
      * @param [alternate] - Let the native donor correct a wide turn with the other pivot.
+     * @param [shield] - Keep a light cane stroke playing through a held block.
      */
-    private holdStrike(key: string, protectedTake = false, alternate?: keyof typeof turnPlayback) {
+    private holdStrike(key: string, protectedTake: boolean | 'flight' | 'landing' = false,
+        alternate?: keyof typeof turnPlayback, shield = false) {
         this.plantRules ??= handoffs.map((name) => ({
             key, name, slot: 0, cancel: true,
         }));
+
+        let rules = this.plantRules;
 
         if (alternate) {
             this.pivotRules[alternate] ??= this.plantRules.map((rule) => rule.name === alternate
                 ? { key, slot: 0, name: alternate, ...turnPlayback[alternate] }
                 : rule);
-            this.armed = actors.setAnimationRules(this.pivotRules[alternate]);
+            rules = this.pivotRules[alternate];
         } else if (protectedTake) {
             this.transformRules ??= [
                 ...this.plantRules,
                 { key, name: 'Intimidation', slot: 0, cancel: true },
             ];
+            rules = this.transformRules;
 
-            this.armed = actors.setAnimationRules(this.transformRules);
-        } else {
-            this.armed = actors.setAnimationRules(this.plantRules);
+            if (protectedTake !== true) {
+                this.landingRules ??= [...rules, { key, slot: 0, name: 'Land', cancel: true }];
+                rules = this.landingRules;
+            }
+
+            if (protectedTake === 'flight') {
+                this.flightRules ??= [...rules, { key, slot: 0, name: 'Fall', cancel: true }];
+                rules = this.flightRules;
+            }
         }
+
+        if (shield) {
+            const kind = protectedTake ? 'setup' : 'strike';
+
+            this.shieldRules[kind] ??= [...rules, { key, name: 'Repel', slot: 0, cancel: true }];
+            rules = this.shieldRules[kind];
+        }
+
+        this.armed = actors.setAnimationRules(rules);
     }
 
     /**
@@ -807,7 +885,15 @@ export class SpectralCombat {
         }
 
         // Never enter midway through a leap if the terrain query missed the launch window.
-        if (frame < start || (leap && !this.takeoff && (!this.footing?.point || frame > start + 3))) {
+        if (frame < start || (leap && !this.takeoff && (!boss.onGround || !this.footing?.point || frame > start + 3))) {
+            return;
+        }
+
+        if (leap && (boss.life === 0 || (this.takeoff && position.y < Math.min(this.takeoff.origin.y, this.footing!.point!.y) - 0.32))) {
+            this.takeoff = undefined;
+            this.footing = undefined;
+            this.landed = false;
+
             return;
         }
 
@@ -1021,10 +1107,11 @@ export class SpectralCombat {
      * @param planted - Hold a native pivot until its authored cancel frame.
      * @param sample - Body observation shared with the poise check.
      * @param [rootBlocked] - A controller correction already owns this update's root.
+     * @param [guardStance] - Link is grounded and free to use his shield.
      * @returns Sample crossing and any newly confirmed ground impact.
      */
     update(boss: ActorInfo, target: Point, name: string, dt: number, range: number, room: number,
-        staggered: boolean, planted: boolean, sample: BodySample | undefined, rootBlocked = false):
+        staggered: boolean, planted: boolean, sample: BodySample | undefined, rootBlocked = false, guardStance = false):
         (SpectralProgress & { impact?: Point }) | undefined {
         this.blockingPivot = false;
 
@@ -1045,8 +1132,9 @@ export class SpectralCombat {
 
         // The slot can lead its clock by several frames. Count its first match, not each pose retry.
         const waiting = this.diagWaiting;
-        // Loss of support suspends a redirect, not ownership of an uninterrupted Walk.
-        const grounded = boss.onGround && boss.behaviour !== 'JumpAttack' && boss.behaviour !== 'BackStep';
+        // Contact can outlast a dropped floor sample; only native travel displaces the cane.
+        const staffDonor = boss.behaviour !== 'JumpAttack' && boss.behaviour !== 'BackStep';
+        const grounded = boss.onGround && staffDonor;
 
         if (!this.combat.afterLanding) {
             this.landingWalk = 0;
@@ -1061,10 +1149,10 @@ export class SpectralCombat {
                 || boss.life === 0 || staggered || (recovery.vacancyUntil !== undefined && boss.frame > recovery.vacancyUntil)) {
                 this.recovery = undefined;
             } else if (!name && grounded && recovery.vacancyUntil !== undefined) {
-                // The stop reached the slot but the donor did not replace it. Restore gait once, not the attack.
+                // Never pin the same one-shot donor again if the stop left its slot empty.
                 this.recovery = undefined;
                 this.offered = undefined;
-                actors.play(boss.actor, 0, 'Walk', { blend: 9 });
+                actors.play(boss.actor, 0, 'NoGuardWait', { blend: 9 });
 
                 return;
             } else if (name !== 'Walk') {
@@ -1183,13 +1271,15 @@ export class SpectralCombat {
                 this.holdStrike(boss.key, name === 'Z_SettleCrouch' || name === 'Z_SettleRise', correcting ? alternate : undefined);
                 this.blockingPivot = this.armed && (name === 'Turn' || name === 'QuickTurn');
             } else {
-                // Give the donor a request first. Only a second safe Walk may take over the same offer.
+                // Strafe also carries Walk after J1. Let an active punish finish before taking that stride.
+                const landingStride = boss.behaviour === 'Walk' || (boss.behaviour === 'Strafe' && this.combat.actionable);
                 const postJump = this.combat.afterLanding && grounded && !planted && !rootBlocked && !this.recovery
-                    && name === 'Walk' && boss.behaviour === 'Walk' && next && next !== this.combat.reserved
+                    && name === 'Walk' && landingStride && next && next !== this.combat.reserved
                     && (next.weapon !== 'Staff' || next.action === 3_011);
+                const stable = postJump && this.landingWalk === boss.frame && this.landingDonor === boss.behaviour;
                 const resume = recoveryWalk && next === this.combat.reserved && next?.action === 3_026;
 
-                if (next && next === move && grounded && (resume || (postJump && this.landingWalk === boss.frame))) {
+                if (next && next === move && grounded && (resume || stable)) {
                     if (postJump) {
                         this.landingWalk = -1;
                     }
@@ -1219,10 +1309,16 @@ export class SpectralCombat {
                     this.revoke();
                 }
 
-                this.stride = this.arm(boss, next, range);
+                const shield = !next && guardStance && staffDonor && boss.life !== 0
+                    && staff?.action.id === 'single' && staff.clock !== null
+                    && staff.clock >= staff.action.beats[0].contact.active[0][0] - 1
+                    && staff.clock < staff.action.beats[0].contact.active[0][1] && braced();
+
+                this.stride = this.arm(boss, next, range, shield);
 
                 if (postJump && this.stride && this.landingWalk >= 0) {
                     this.landingWalk = boss.frame + 1;
+                    this.landingDonor = boss.behaviour;
                 }
 
                 // Reinstalling the same rule on a sustained stride keeps one offer outstanding.
@@ -1236,9 +1332,12 @@ export class SpectralCombat {
                     }
                 }
 
-                // Only our looping Walk can strand an attack donor. Turn-only offers cannot replace it.
-                if (this.recovery && !recoveryWalk && this.recovery.vacancyUntil === undefined && grounded && !planted && next && this.stride) {
-                    if (next === this.combat.reserved || !actors.stopAnimation(boss.actor, 0, { blend: 6 })) {
+                // Give a reachable opener first refusal, but the original clip's end must free the donor even on cooldown.
+                const expired = this.recovery?.releaseAt !== undefined && boss.frame >= this.recovery.releaseAt;
+
+                if (this.recovery && !recoveryWalk && this.recovery.vacancyUntil === undefined && grounded && !planted
+                    && ((next && this.stride) || expired)) {
+                    if ((next && next === this.combat.reserved) || !actors.stopAnimation(boss.actor, 0, { blend: 6 })) {
                         this.recovery = undefined;
                     } else {
                         this.recovery.vacancyUntil = boss.frame + 3;
@@ -1280,6 +1379,7 @@ export class SpectralCombat {
 
         this.blending = 0;
         const { frame, pose, protectedTake } = sample;
+        const leap = leaps[move.action];
         const handoff = this.staffHandoff;
         let end = sample.end;
 
@@ -1316,16 +1416,22 @@ export class SpectralCombat {
                     this.holdStrike(boss.key);
                 }
             }
-        } else {
+        } else if (!leap) {
             // Locking aim is not a recovery cue. Keep the donor from erasing the actual contact.
-            this.holdStrike(boss.key, protectedTake || !!leaps[move.action]);
+            const shield = guardStance && staffDonor && boss.life !== 0 && frame >= this.previous
+                && caneActive(move.action, frame) && braced();
+
+            this.holdStrike(boss.key, protectedTake, undefined, shield);
         }
 
         const capped = this.combat.terminated;
-        const settle = frame >= end && boss.life !== 0 && (leaps[move.action] !== undefined || capped);
+        const settle = frame >= end && boss.life !== 0 && (leap !== undefined || capped);
         const setup = this.combat.transforming && move.action === 3_025;
+        const attackDonor = boss.behaviour === 'BasicAttack' || boss.behaviour === 'ConsecutiveAttack';
 
-        if (frame >= end && boss.life !== 0 && !settle && (this.linked || this.stride || move.action === 3_024)
+        // InterruptRepelled waits for the body to finish. Replacing it with looping Walk pins the donor.
+        if (frame >= end && boss.life !== 0 && !settle && boss.behaviour !== 'InterruptRepelled'
+            && (this.linked || this.stride || move.action === 3_024)
             && ((!handoff && !setup) || grounded)) {
             // The donor keeps moving under the private clip. Its Run covers twice a Walk stride.
             const stride = boss.behaviour === 'Run' ? 'Z_ResumeRun' : 'Walk';
@@ -1335,10 +1441,12 @@ export class SpectralCombat {
             } else if (boss.behaviour === 'JumpAttack') {
                 // The donor waits for the displaced take to end. A looping Walk leaves it pinned.
                 actors.stopAnimation(boss.actor, 0, { blend: 6 });
-            } else if (actors.play(boss.actor, 0, stride, { blend: 9 }) && !this.pending && stride === 'Walk') {
-                if (setup || (this.active && grounded && (boss.behaviour === 'BasicAttack' || boss.behaviour === 'ConsecutiveAttack'))) {
-                    this.recovery = { donor: boss.behaviour, phase: this.run.phase, frame: boss.frame + 1, setup };
-                }
+            } else if ((!attackDonor || (this.active && grounded && !this.pending))
+                && actors.play(boss.actor, 0, stride, { blend: 9 }) && !this.pending && stride === 'Walk' && (setup || attackDonor)) {
+                this.recovery = {
+                    donor: boss.behaviour, phase: this.run.phase, frame: boss.frame + 1, setup,
+                    releaseAt: setup ? undefined : boss.frame + move.end - frame,
+                };
             }
         }
 
@@ -1386,6 +1494,16 @@ export class SpectralCombat {
         }
 
         this.present(boss, target, move, pose, frame, rootBlocked);
+
+        // Native fall detection also sees scripted descent. Only a supported, accepted arc owns the next body request.
+        if (leap) {
+            // InterruptFall can request Land on the first grounded snapshot, up to three samples after the write.
+            const landing = this.landed && boss.behaviour === 'InterruptFall' && !boss.onGround && frame < leap.end + 3;
+            const guard = landing ? 'landing' : true;
+
+            this.holdStrike(boss.key, this.hammerRoot && frame < leap.impact ? 'flight' : guard);
+        }
+
         this.pulseDamage(boss, target, move, frame, range);
         this.previous = frame;
 
@@ -1408,7 +1526,7 @@ export class SpectralCombat {
         }
 
         // Keep damage native. Only the accepted landing may seed a secondary ground effect.
-        const impact = move.action === 3_013 ? 60 : leaps[move.action]?.impact;
+        const impact = move.action === 3_013 ? 60 : leap?.impact;
 
         if (impact && this.aim && previous >= 0 && previous < impact && frame >= impact
             && (move.action === 3_013 ? boss.onGround : this.landed)) {
