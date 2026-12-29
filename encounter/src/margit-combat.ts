@@ -47,6 +47,8 @@ function throughEnding(action: StaffAction, name: string, clock: number) {
 }
 
 const volleyCooldown = 15;
+const crowdRange = 2.25;
+const crowdTime = 0.75;
 const landingReplies = [3_030, 3_014, 3_011];
 
 /* Stormveil 213000 Activate, in Act order. Native AI owns movement.
@@ -785,6 +787,14 @@ export class StaffCombat {
 
         // Re-evaluate these replies on each neutral sample; never carry one as an approach plan.
         if (this.neutral > 0 && !this.afterLanding && this.seconds >= this.counterReady) {
+            if (!this.guardPressure) {
+                if (this.close >= crowdTime && range <= crowdRange) {
+                    response = byAction.get(3_023);
+                } else if (this.retreats >= 2 && this.seconds < this.replyUntil && range > 2.5) {
+                    response = byAction.get(3_019);
+                }
+            }
+
             if (response && room >= response.room && range <= response.range[1]
                 && this.eligible(response, range, angle) && !this.cooling(response.action, 18)) {
                 return response;
@@ -995,10 +1005,10 @@ export class StaffCombat {
         }
 
         this.seconds += dt;
-        this.close = range <= 2.25 ? this.close + dt : 0;
+        this.close = range <= crowdRange ? this.close + dt : 0;
 
         // The donor often backsteps out of clinches before asking for a new opener.
-        if (this.close >= 0.75) {
+        if (this.close >= crowdTime) {
             this.answerUntil = this.seconds + 1.5;
         } else if (range > 4.5) {
             this.answerUntil = 0;

@@ -1,14 +1,14 @@
 # Private inputs and transfer between your own PCs
 
-You need an authorized **converted** set, not a retail folder. There is no public asset download. Keep the private source, transfer, upgraded output and profile separate from each other and the public checkout. Never commit or attach any of them. The commands below use PowerShell 7 at the kit root after [Windows setup](windows.md). Use `--authorized` only when you have permission to use all inputs. Stop on any error.
+You need an authorized **converted** set with the current private animation banks, not a retail folder. There is no public asset download. Keep the private source, transfer and profile separate from each other and the public checkout. Never commit or attach any of them. The commands below use PowerShell 7 at the kit root after [Windows setup](windows.md). Use `--authorized` only when you have permission to use all inputs. Stop on any error.
 
 ## On the original PC
 
-If you already have a transfer with `SHA256SUMS` alongside `overlay`, skip creation. Otherwise choose the directory containing `art`, `audio` and `romfs` **directly** from your own compatible conversion. This can be a private install you own. A public source checkout does not contain those directories. Use a **new** destination. This example is for the pre-motion conversion; label an already upgraded copy differently.
+If you already have a matching transfer with `SHA256SUMS` alongside `overlay`, skip creation. Otherwise choose the directory containing `art`, `audio` and `romfs` **directly** from your own compatible conversion. This can be a private install you own. A public source checkout does not contain those directories. Use a **new** destination.
 
 ```powershell
 $converted = Read-Host 'Converted folder containing art, audio and romfs'
-$transfer = Join-Path $HOME 'Elden-Link-Private-PreMotion-0.5.0'
+$transfer = Join-Path $HOME 'Elden-Link-Private-Current-0.5.0'
 python tools/install.py transfer --authorized --source $converted --assets $transfer
 if ($LASTEXITCODE) { throw 'Private transfer failed' }
 python tools/install.py verify-inputs --assets $transfer
@@ -19,7 +19,7 @@ if ($LASTEXITCODE) { throw 'Do not copy this directory' }
 Keep the last hash independently. Copy only this directory over private storage to your other machine, keeping the relative names. The transfer contains **only** the files printed by `python tools/install.py inputs` and a plain-text checksum file with relative paths. No scripts, generated art, launcher, SDK, saves, logs, decoders or third-party tools belong here. `transfer` copies files; it does not establish compatibility, authenticity or permission to redistribute.
 
 ```text
-Elden-Link-Private-PreMotion-0.5.0/
+Elden-Link-Private-Current-0.5.0/
   SHA256SUMS
   overlay/
     art/
@@ -35,37 +35,23 @@ Elden-Link-Private-PreMotion-0.5.0/
 
 ## On the new PC
 
-**Updating from an earlier 0.5.0 build?** The footwork update changes all four animation banks (`MargitFight_A0`, `Rct`, `Spc` and `Sctl`), including movement, attacks and landing recovery. Overlays built from `a4f186b` through `bee426c` still have the old banks. Use your original **pre-motion transfer**, even on the original PC. If you no longer have it, recover the matching pre-motion conversion first. An older installation or upgraded overlay cannot replace it.
+**Check compatibility before installing.** The current private footwork set uses four updated banks: `MargitFight_A0`, `Rct`, `Spc` and `Sctl`. Overlays built from `a4f186b` through `bee426c` lack these changes despite the same 0.5.0 version. The public `tools/motion.py` produces an earlier revision. It cannot regenerate the current banks from pre-motion inputs. If you cannot confirm that your private set matches this runtime, keep your existing installation and use the [source-only workflow](build-install.md).
 
 Put the transfer in your home directory or adjust `$transfer` below. Check the manifest against the hash saved separately. The verifier compares the actual files to the expected inventory, rejects additional files and checks every digest. It does not trust the manifest to select paths. Recopy a missing or damaged file from the original; never regenerate the checksum to hide a mismatch.
 
 ```powershell
-$transfer = Join-Path $HOME 'Elden-Link-Private-PreMotion-0.5.0'
+$transfer = Join-Path $HOME 'Elden-Link-Private-Current-0.5.0'
 $expected = Read-Host 'SHA-256 of SHA256SUMS recorded on the original PC'
 if ((Get-FileHash -LiteralPath "$transfer\SHA256SUMS" -Algorithm SHA256).Hash -ne $expected.Trim()) { throw 'Wrong transfer manifest' }
 python tools/install.py verify-inputs --assets $transfer
 if ($LASTEXITCODE) { throw 'Stop and recopy the original inputs' }
 ```
 
-**Pre-motion copy or update:** create a new output folder. This requires the matching pre-motion banks and 292-node converted graph. Do not run the motion tool on its own output. Keep the original for future rebuilds. Before installing, back up your saves, disable the previous mod and close the game.
-
-```powershell
-$assets = Join-Path $HOME ("Elden-Link-Private-0.5.0-" + [guid]::NewGuid())
-$assets
-python tools/motion.py --authorized "$transfer\overlay" "$assets\overlay"
-if ($LASTEXITCODE) { throw 'Check the input version and use a fresh output' }
-$profileDir = Read-Host 'Full path to the closed, separate Longshot profile'
-python tools/install.py install --authorized --assets $assets --profile $profileDir
-if ($LASTEXITCODE) { throw 'Installation failed; do not enable the mod' }
-```
-
-**Copy built with the current motion tool:** skip `motion.py`, set `$assets = $transfer` and follow [install for play](build-install.md#install-for-play). The installer always takes the directory **above** `overlay`; the motion tool takes the two `overlay` directories themselves. Neither command enables the mod.
+If your transfer matches this runtime and passes verification, [install for play](build-install.md#install-for-play). Use `$transfer` as the assets directory, not its `overlay` subfolder. Do not run the motion converter first.
 
 ## What is checked
 
-The motion upgrader compares the original body, boss pack, four banks, graph and event table to the eight compressed-file hashes in `tools/motion_inputs.py` before changing anything. It modifies the copied body, boss pack and four animation banks. It leaves the original and the linked command and event files intact.
-
-Installation rejects any of the six original files, any of the four known pre-footwork banks and the obsolete `22586aa` boss pack, even if all other files are current. That pack's compressed SHA-256 is `67c4bdd677b4c5fd2b9a048582ec0ed040aa74f83253b47789c9121f952fdb5c`. To repair a mixed set, rebuild all files from the original transfer. Transfer verification checks copy integrity, not installation compatibility.
+The installer rejects the six known original pre-motion files and the obsolete `22586aa` boss pack by exact hash. It can accept older footwork banks. Neither a successful installation nor transfer verification proves compatibility. If the installer suggests running `tools/motion.py`, that advice applies to the older conversion only. Restore a complete matching private set instead of mixing revisions.
 
 For other conversions the installer checks the named inputs, file sizes, self-contained GLBs, PNG chunks, compressed resource headers, rig anchors, clip names and joint references, actor-pack references, command aliases, contact bindings, WAV format and Vorbis decoding. It doesn't recognize every incompatible revision, prove the motion or audio is correct, or certify in-game behavior. A recompressed old file is not an exact hash match. Use one conversion you trust and test it on a separate profile.
 

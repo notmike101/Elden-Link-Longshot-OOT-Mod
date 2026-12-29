@@ -32,6 +32,104 @@ test('a close-range reversal completes inside the half-second window', () => {
     assert.equal(motion.planted, false, 'a completed pivot is no longer planted');
 });
 
+for (const hz of [30, 60]) {
+    test(`close reversals accelerate, brake and finish across the yaw seam at ${hz} Hz`, () => {
+        for (const side of [-1, 1]) {
+            for (const inset of [0, 0.01]) {
+                const motion = new Locomotion();
+                const mark = { ...origin, x: origin.x - side * 2, z: origin.z - inset };
+                const facing = bearing(origin, mark);
+                const start = side * 90;
+                const direction = Math.sign(remaining(facing, start));
+                const steps = [];
+                let yaw = start;
+
+                for (let frame = 0; frame < hz / 2; frame++) {
+                    // Feed the old snapshot to catch a pivot that restarts instead of integrating.
+                    const next = motion.turn(start, origin, mark, 'QuickTurn', 1 / hz);
+                    const step = direction * (next - yaw);
+
+                    assert.ok(step >= -1e-8 && step <= 480 / hz + 1e-8);
+                    assert.ok(step <= Math.abs(remaining(facing, yaw)) + 1e-8);
+                    assert.equal(motion.stepping, false);
+
+                    if (step > 1e-8) {
+                        steps.push(step);
+                    }
+
+                    yaw = next;
+                }
+
+                assert.ok(steps[0] < steps[1] && steps[1] < steps[2], 'ease off the plant');
+                assert.ok(steps.at(-1) < steps.at(-2) && steps.at(-2) < steps.at(-3), 'brake before alignment');
+                assert.ok(Math.abs(remaining(facing, yaw)) < 1e-8);
+                motion.turn(yaw, origin, mark, 'QuickTurn', 1 / hz);
+                assert.equal(motion.planted, false);
+            }
+        }
+    });
+}
+
+test('a close plant keeps its direction when the target crosses directly behind it', () => {
+    for (const side of [-1, 1]) {
+        const motion = new Locomotion();
+        const target = { ...origin, x: origin.x + side * 0.01, z: origin.z - 4 };
+        let yaw = motion.turn(0, origin, target, 'QuickTurn', 1 / 60);
+
+        target.x = origin.x - side * 0.2;
+
+        for (let frame = 1; frame < 30; frame++) {
+            const next = motion.turn(0, origin, target, 'QuickTurn', 1 / 60);
+            const step = side * (next - yaw);
+
+            assert.ok(step >= 0 && step <= 8);
+            yaw = next;
+        }
+
+        assert.ok(Math.abs(remaining(bearing(origin, target), yaw)) < 1e-8);
+    }
+});
+
+test('a long update cannot skip a close plant or carry turn speed across an interruption', () => {
+    const target = { ...origin, z: origin.z - 2 };
+
+    for (const exit of ['Wait', 'WeaponAttack', 'reset', 'pause']) {
+        const motion = new Locomotion();
+        const first = motion.turn(0, origin, target, 'Turn', 1 / 60);
+        let yaw = first;
+
+        for (let i = 0; i < 5; i++) {
+            yaw = motion.turn(yaw, origin, target, 'Turn', 1 / 60);
+        }
+
+        const next = motion.turn(yaw, origin, target, 'Turn', 1);
+
+        assert.ok(Math.abs(next - yaw) <= 16);
+
+        if (exit === 'reset') {
+            motion.endTurn();
+        } else {
+            assert.equal(motion.turn(next, origin, target, exit === 'pause' ? 'Turn' : exit,
+                exit === 'pause' ? 0 : 1 / 60), undefined);
+        }
+
+        assert.equal(motion.planted, false);
+        assert.equal(motion.turn(0, origin, target, 'Turn', 1 / 60), first);
+    }
+});
+
+test('a close turn stops on a nearby bearing without overshoot or residual spin', () => {
+    const motion = new Locomotion();
+    const target = { ...origin, z: origin.z + 2 };
+
+    for (const yaw of [-0.25, 0.25]) {
+        motion.endTurn();
+        assert.equal(motion.turn(yaw, origin, target, 'Turn', 1 / 60), 0);
+        assert.equal(motion.turn(yaw, origin, target, 'Turn', 1 / 60), 0);
+        assert.equal(motion.planted, false);
+    }
+});
+
 test('a far turn still trails the authored carrier instead of snapping', () => {
     const motion = new Locomotion();
     const far = { x: -90, y: 146, z: 62 };
@@ -141,6 +239,61 @@ for (const [action, start, touch, impact, reach, side, height] of [
         assert.equal(peak, height);
         assert.deepEqual(rootAt(move, touch, floor), landing);
         assert.deepEqual(rootAt(move, impact + 2, floor), landing);
+    });
+}
+
+for (const [action, start, end, range, travel] of [
+    [3_016, 13, 24, 5.25, 1.5],
+    [3_022, 6, 33, 7, 4],
+    [3_009, 28, 46, 2.9, -3],
+    [3_017, 0, 18, 3.2, -2.6],
+]) {
+    test(`${action} pushes off and plants softly without changing its locked ground lane`, () => {
+        for (const first of [start, end - 4, end - 1, end]) {
+            const mark = { ...origin, x: origin.x + range };
+            const move = motionPlan(action, first, origin, mark, 90);
+            const span = end - first;
+            const reach = Math.sign(travel) * Math.min(Math.abs(travel), span * 0.35);
+            const floor = origin.y - 0.25;
+            const stop = { ...origin, x: origin.x + reach, y: floor };
+
+            mark.z += 8;
+            assert.deepEqual(rootAt(move, first - 1, origin.y), origin);
+            assert.deepEqual(rootAt(move, first, origin.y), origin);
+            assert.deepEqual(rootAt(move, end, floor), stop);
+            assert.deepEqual(rootAt(move, end + 2, floor), stop);
+
+            for (let frame = first + 1; frame <= end; frame++) {
+                const point = rootAt(move, frame, floor);
+                const step = Math.sign(travel) * (point.x - rootAt(move, frame - 1, floor).x);
+
+                assert.ok(step > 0 && step <= 0.6);
+                assert.equal(point.y, floor);
+                assert.equal(point.z, origin.z);
+                assert.deepEqual(rootAt(move, frame, floor), point, 'a stalled clock must not slide');
+            }
+
+            if (!span) {
+                continue;
+            }
+
+            // At either plant a 1% interval should cover less than 0.002% of the lane.
+            const tick = span / 100;
+            const firstStep = (rootAt(move, first + tick, floor).x - origin.x) / reach;
+            const lastStep = (stop.x - rootAt(move, end - tick, floor).x) / reach;
+
+            assert.ok(firstStep > 0 && firstStep < 0.000_02);
+            assert.ok(lastStep > 0 && lastStep < 0.000_02);
+
+            for (const join of [first + span / 3, end - span / 3]) {
+                const before = rootAt(move, join - tick, floor).x;
+                const at = rootAt(move, join, floor).x;
+                const after = rootAt(move, join + tick, floor).x;
+
+                assert.ok(Math.abs((at - before) / reach - 0.015) < 0.000_02);
+                assert.ok(Math.abs((after - at) / reach - 0.015) < 0.000_02);
+            }
+        }
     });
 }
 

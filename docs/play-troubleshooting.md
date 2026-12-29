@@ -20,12 +20,18 @@ After **Margit defeated**, save normally. Return to the clearing, release ZL and
 - A staff landing throws up a small burst of grit. The large ground wave belongs to the hammer. Dialogue stays above the score, which returns to combat volume gradually.
 - The updated private motion set changes the collapse. A confirmed clear records progress immediately; the empty bar gives way to the victory seal after the fall. The result line can finish after the body disappears. To skip, release and press ZL again.
 - If Link falls, the boss HUD fades and Margit's victory line can play. The game controls the death movie and may hold Margit still during it.
-- The footwork update changes walking, retreat and attack animations. If you have an older overlay (through `bee426c`), [rebuild from the original pre-motion transfer](private-inputs.md#on-the-new-pc). Use a new folder, not an upgraded overlay, even if your copy already fixed the `22586aa` boss pack.
+- The updated walking, retreat and attack animations require [matching private banks](private-inputs.md#on-the-new-pc). The public converter cannot recreate them from an older overlay.
 
 ### Combat changes in source only (unreleased)
 
+- Staying close, repeatedly blocking or backing away twice and stepping back in can each draw a different staff reply. Leave space or move off the attack line to avoid the reply.
 - An isolated block can still make Margit recoil. Block twice within six seconds and he can finish a light cane swing against your shield instead. Your shield still blocks. In the first phase, watch for a close dagger reply. Taking a hit or going seven seconds without another block ends this pressure.
 - Keep landing hits to break Margit’s stance. Six light hits or three heavy ones can make him reel for about a second. He starts recovering poise after 2.75 seconds without a qualifying hit. He can finish a protected landing or phase change first. Hits in the first 2.5 seconds after a break still deal damage but don’t build another break.
+- Margit eases into close turns and slows as he finishes aiming. Grounded lunges accelerate and brake more smoothly. Attacks still commit at the same point.
+- Margit can start a single staff swing mid-turn instead of getting stuck when you step back into reach.
+- Committed swings keep their direction if you sidestep. Daggers stay with Margit’s hand as he steps back, without changing where they launch.
+- The area counter needs room to escape near the fog. After a missed jump, the boss waits for your close-range counterattack to finish before forcing a follow-up from a walking stride.
+- Don’t rely on your shield alone against close-range pulses or hammer ground waves. Step out of the lane in front of Margit and wait out both pulses. For a ground wave, move well beyond the flash once Margit locks his aim. In controlled runs, 5 m from the locked impact point was still inside the wave, but 7.5 m was clear.
 
 ## Diagnose a problem
 

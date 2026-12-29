@@ -1090,6 +1090,29 @@ test('a face-hug at the rim offers the rooted dagger string in either phase; bea
     }
 });
 
+test('crowding earns one close reply, not a lingering plan after a sidestep or disengagement', () => {
+    const { combat, step } = attempt();
+
+    step('Walk', 12, 1, 1, 2);
+    assert.notEqual(combat.offer(2, 0, 0, 6)?.action, 3_023);
+    step('Walk', 14, 1, 1, 2);
+    const reply = combat.offer(2, 0, 0, 6);
+
+    assert.equal(reply.action, 3_023);
+    assert.notEqual(combat.offer(2, 36, 0, 6)?.action, 3_023);
+    assert.notEqual(combat.offer(2, 0, 0, 2.9)?.action, 3_023);
+    step('Walk', 1, 1, 1, 3);
+    assert.notEqual(combat.offer(3, 0, 0, 6)?.action, 3_023);
+    step('Walk', 25, 1, 1, 2);
+    assert.equal(combat.offer(2, 0, 0, 6), reply, 'unplayed offers spend nothing');
+    combat.committed(reply);
+    combat.exited(reply);
+    step('Walk', 30, 1, 1, 2);
+    assert.notEqual(combat.offer(2, 0, 0, 6)?.action, 3_023);
+    combat.phaseTwo();
+    assert.equal(combat.offer(2, 0, 0, 6)?.action, 3_025);
+});
+
 test('only repeated blocked exchanges can replace a cooling guard answer', () => {
     const { combat, step } = attempt();
 
@@ -1126,68 +1149,77 @@ test('only repeated blocked exchanges can replace a cooling guard answer', () =>
 });
 
 for (const interruption of ['gap', 'other attack', 'interrupted native', 'phase change']) {
-    test(`${interruption} breaks a repeated block without erasing aggression`, () => {
-        const { combat, step, skip } = attempt();
-        let phase = 1;
+    for (const guard of [false, true]) {
+        test(`${interruption} breaks a repeated ${guard ? 'block' : 'withdrawal'} without erasing aggression`, () => {
+            const { combat, step, skip } = attempt();
+            const action = guard ? 3_002 : 3_019;
+            let phase = 1;
 
-        combat.guardPressure = true;
-        combat.pressure = true;
+            combat.guardPressure = guard;
+            combat.pressure = guard;
 
-        const usual = combat.offer(3, 0, 0, 6);
+            if (guard) {
+                const usual = combat.offer(3, 0, 0, 6);
 
-        combat.committed(usual);
-        combat.exited(usual);
-
-        for (let n = 0; n < 3; n++) {
-            const frame = step('WeaponAttack', 40, phase, 1, 2);
-
-            assert.equal(combat.contact(frame, 'held'), 'A4');
-
-            step('WeaponAttack', 10, phase, 1, 5);
-            step('Walk', 2, phase);
-
-            if (n === 0) {
-                switch (interruption) {
-                    case 'gap': {
-                        skip();
-                        step('Walk');
-
-                        break;
-                    }
-                    case 'interrupted native': {
-                        step('WeaponAttack', 8);
-                        step('Walk', 2);
-
-                        break;
-                    }
-                    case 'other attack': {
-                        const other = combat.offer(2.6, 0, 0, 6);
-
-                        combat.committed(other);
-                        combat.exited(other);
-
-                        break;
-                    }
-                    case 'phase change': {
-                        phase = 2;
-                        step('Walk', 1, phase);
-
-                        const slash = combat.offer(3, 0, 0, 6);
-
-                        assert.equal(slash.action, 3_031);
-                        combat.committed(slash);
-                        combat.exited(slash);
-
-                        break;
-                    }
-                    // No default
-                }
-            } else {
-                assert.equal(combat.aggression, 'pressure');
-                assert.equal(combat.offer(3, 0, 0, 6)?.action === 3_002, n === 2);
+                combat.committed(usual);
+                combat.exited(usual);
             }
-        }
-    });
+
+            for (let n = 0; n < 3; n++) {
+                const frame = step('WeaponAttack', 40, phase, 1, 2);
+
+                if (guard) {
+                    assert.equal(combat.contact(frame, 'held'), 'A4');
+                }
+
+                step('WeaponAttack', 10, phase, 1, 5, !guard);
+                step('Walk', 2, phase);
+
+                if (n === 0) {
+                    switch (interruption) {
+                        case 'gap': {
+                            skip();
+                            step('Walk');
+
+                            break;
+                        }
+                        case 'interrupted native': {
+                            step('WeaponAttack', 8);
+                            step('Walk', 2);
+
+                            break;
+                        }
+                        case 'other attack': {
+                            const other = combat.offer(2.6, 0, 0, 6);
+
+                            combat.committed(other);
+                            combat.exited(other);
+
+                            break;
+                        }
+                        case 'phase change': {
+                            phase = 2;
+                            step('Walk', 1, phase);
+
+                            if (guard) {
+                                const usual = combat.offer(3, 0, 0, 6);
+
+                                assert.equal(usual.action, 3_031);
+                                combat.committed(usual);
+                                combat.exited(usual);
+                            }
+
+                            break;
+                        }
+                        // No default
+                    }
+                } else {
+                    assert.equal(combat.aggression, guard ? 'pressure' : 'pursuit');
+                    assert.equal(combat.offer(3, 0, 0, 6)?.action === action, n === 2);
+                }
+            }
+        });
+    }
 }
 
 test('the spread requires escape space on the draw and every retained offer', () => {
@@ -1512,9 +1544,22 @@ test('two player retreats prompt earlier pursuit; boss movement alone must not',
             step('WeaponAttack', 35, 1, 1, 2);
             step('WeaponAttack', 15, 1, 1, 5, retreat);
             step('Walk', 10);
+            assert.notEqual(combat.offer(5, 0, 0, 10)?.action, 3_019);
+
+            if (!retreat || n === 0) {
+                assert.notEqual(combat.offer(3, 0, 0, 10)?.action, 3_019);
+            }
         }
 
         assert.equal(combat.suggest(5, 0, 0, 10), retreat ? 'jump' : null);
+
+        if (retreat) {
+            assert.equal(combat.offer(3, 0, 0, 4)?.action, 3_019);
+            assert.notEqual(combat.offer(3, 0, 0, 3.9)?.action, 3_019);
+            assert.notEqual(combat.offer(3, 56, 0, 4)?.action, 3_019);
+            step('Walk', 90);
+            assert.notEqual(combat.offer(3, 0, 0, 4)?.action, 3_019, 'the return opportunity expired');
+        }
     }
 });
 
