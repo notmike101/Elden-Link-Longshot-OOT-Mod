@@ -3,7 +3,6 @@ import type { ActorInfo, AnimationRule, BoneState, Rotation } from 'longshot';
 import actors from 'longshot/actors';
 import game from 'longshot/game';
 import { model, world } from 'longshot/gfx';
-import { pad } from 'longshot/input';
 import log from 'longshot/log';
 import { ray } from 'longshot/world';
 
@@ -66,12 +65,10 @@ function caneActive(action: number, frame: number) {
 /**
  * The guard callback arrives after Repel. Check the shield before the next native contact.
  *
- * @returns Whether Link is holding guard with a shield equipped.
+ * @returns Whether Link has a shield equipped.
  */
-function braced() {
-    const input = pad.state();
-
-    return input.connected && input.buttons.zr && has('game.flags.text') && !!game.flags.text('PlayerStatus.EquipShield');
+function shieldEquipped() {
+    return has('game.flags.text') && !!game.flags.text('PlayerStatus.EquipShield');
 }
 
 /**
@@ -1162,7 +1159,7 @@ export class SpectralCombat {
      * @param planted - Hold a native pivot until its authored cancel frame.
      * @param sample - Body observation shared with the poise check.
      * @param [rootBlocked] - A controller correction already owns this update's root.
-     * @param [guardStance] - Link is grounded and free to use his shield.
+     * @param [guardStance] - Repeated blocks while Link can still guard on the ground.
      * @returns Sample crossing and any newly confirmed ground impact.
      */
     update(boss: ActorInfo, target: Point, name: string, dt: number, range: number, room: number,
@@ -1398,7 +1395,7 @@ export class SpectralCombat {
                 const shield = !next && guardStance && staffDonor && boss.life !== 0
                     && staff?.action.id === 'single' && staff.clock !== null
                     && staff.clock >= staff.action.beats[0].contact.active[0][0] - 1
-                    && staff.clock < staff.action.beats[0].contact.active[0][1] && braced();
+                    && staff.clock < staff.action.beats[0].contact.active[0][1] && shieldEquipped();
 
                 this.stride = this.arm(boss, next, range, shield);
 
@@ -1511,7 +1508,7 @@ export class SpectralCombat {
         } else if (!leap) {
             // Locking aim is not a recovery cue. Keep the donor from erasing the actual contact.
             const shield = guardStance && staffDonor && boss.life !== 0 && frame >= this.previous
-                && caneActive(move.action, frame) && braced();
+                && caneActive(move.action, frame) && shieldEquipped();
 
             this.holdStrike(boss.key, protectedTake, undefined, shield);
         }

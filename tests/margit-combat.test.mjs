@@ -162,7 +162,13 @@ function attempt() {
 
     step('Wait', 16);
 
-    return { combat, step };
+    return {
+        combat, step,
+        /** Drop one native sample without advancing the observer. */
+        skip() {
+            frame++;
+        },
+    };
 }
 
 test('a block, a hit and a phase change do not cut off the fixed triple', () => {
@@ -1084,6 +1090,116 @@ test('a face-hug at the rim offers the rooted dagger string in either phase; bea
     }
 });
 
+test('only repeated blocked exchanges can replace a cooling guard answer', () => {
+    const { combat, step } = attempt();
+
+    combat.guardPressure = true;
+    combat.pressure = true;
+    combat.canRespond = true;
+    const usual = combat.offer(3, 0, 0, 6);
+
+    assert.equal(usual.action, 3_021);
+    combat.committed(usual);
+    combat.exited(usual);
+    step('Walk', 50);
+
+    for (let n = 0; n < 2; n++) {
+        assert.notEqual(combat.offer(3, 0, 0, 6)?.action, 3_002);
+        combat.contact(step('WeaponAttack', 40), 'held');
+        assert.equal(combat.offer(3, 0, 0, 6), null);
+        step('WeaponAttack', 9);
+        step('Walk', 2);
+    }
+
+    const sweep = combat.offer(3, 0, 0, 6);
+
+    assert.equal(sweep.action, 3_002);
+    assert.equal(combat.offer(2.5, 0, 0, 6)?.action, 3_002, 'the close dagger cannot displace an earned sweep');
+    assert.notEqual(combat.offer(3, 0, 0, 3.9)?.action, 3_002);
+    combat.guardPressure = false;
+    assert.notEqual(combat.offer(3, 0, 0, 6)?.action, 3_002);
+    combat.guardPressure = true;
+    assert.equal(combat.offer(3, 0, 0, 6), sweep);
+    combat.committed(sweep);
+    combat.exited(sweep);
+    assert.notEqual(combat.offer(3, 0, 0, 6)?.action, 3_002);
+});
+
+for (const interruption of ['gap', 'other attack', 'interrupted native', 'phase change']) {
+    test(`${interruption} breaks a repeated block without erasing aggression`, () => {
+        const { combat, step, skip } = attempt();
+        let phase = 1;
+
+        combat.guardPressure = true;
+        combat.pressure = true;
+
+        const usual = combat.offer(3, 0, 0, 6);
+
+        combat.committed(usual);
+        combat.exited(usual);
+
+        for (let n = 0; n < 3; n++) {
+            const frame = step('WeaponAttack', 40, phase, 1, 2);
+
+            assert.equal(combat.contact(frame, 'held'), 'A4');
+
+            step('WeaponAttack', 10, phase, 1, 5);
+            step('Walk', 2, phase);
+
+            if (n === 0) {
+                switch (interruption) {
+                    case 'gap': {
+                        skip();
+                        step('Walk');
+
+                        break;
+                    }
+                    case 'interrupted native': {
+                        step('WeaponAttack', 8);
+                        step('Walk', 2);
+
+                        break;
+                    }
+                    case 'other attack': {
+                        const other = combat.offer(2.6, 0, 0, 6);
+
+                        combat.committed(other);
+                        combat.exited(other);
+
+                        break;
+                    }
+                    case 'phase change': {
+                        phase = 2;
+                        step('Walk', 1, phase);
+
+                        const slash = combat.offer(3, 0, 0, 6);
+
+                        assert.equal(slash.action, 3_031);
+                        combat.committed(slash);
+                        combat.exited(slash);
+
+                        break;
+                    }
+                    // No default
+                }
+            } else {
+                assert.equal(combat.aggression, 'pressure');
+                assert.equal(combat.offer(3, 0, 0, 6)?.action === 3_002, n === 2);
+            }
+        }
+    });
+}
+
+test('the spread requires escape space on the draw and every retained offer', () => {
+    const { combat, step } = attempt();
+
+    step('Walk', 30, 2, 1, 1.6);
+    assert.equal(combat.offer(1.6, 53, 0, 3.9), null);
+    assert.equal(combat.offer(1.6, 53, 0, 4)?.action, 3_035);
+    assert.equal(combat.offer(1.6, 53, 0, 3.9), null);
+    assert.ok(combat.offer(1.6, 0, 0, 0), 'ordinary attacks remain available at the rim');
+});
+
 test('a rear tail sweep can catch a flanker, never a frontal guard or an unsafe rim', () => {
     const { combat, step } = attempt();
 
@@ -1116,6 +1232,58 @@ test('confirmed guards prefer a fresh delayed opening, not a passive stance or a
     assert.notEqual(combat.offer(3, 0, 0, 6)?.action, 3_021);
     step('Walk', 1, 2);
     assert.equal(combat.offer(3, 0, 0, 6)?.action, 3_031);
+});
+
+test('the phase-one close pressure reply needs a fresh dagger, a legal lane and a recovered neutral', (t) => {
+    t.mock.method(Math, 'random', () => 0);
+    const { combat, step } = attempt();
+
+    combat.canRespond = true;
+    combat.pressure = true;
+    assert.notEqual(combat.offer(2, 0, 0, 6)?.action, 3_014, 'passive pressure alone');
+    combat.guardPressure = true;
+    assert.equal(combat.offer(2.1, 0, 0, 6)?.action, 3_021);
+    assert.equal(combat.offer(0.7, 50, 0.75, 3)?.action, 3_014);
+    assert.notEqual(combat.offer(0.69, 0, 0, 6)?.action, 3_014);
+    assert.notEqual(combat.offer(2, 51, 0, 6)?.action, 3_014);
+    assert.notEqual(combat.offer(2, 0, 0, 2.99)?.action, 3_014);
+    assert.notEqual(combat.offer(2, 0, 0.76, 6)?.action, 3_014);
+    assert.notEqual(combat.offer(2.2, 0, 0, 3)?.action, 3_014, 'a fresh cane short on room does not force the knife');
+    const cane = combat.offer(3, 0, 0, 6);
+
+    combat.committed(cane);
+    combat.exited(cane);
+    step('Walk', 44);
+    assert.notEqual(combat.offer(2.6, 0, 0, 6)?.action, 3_014, 'do not chain guaranteed answers');
+    step('BackStep_Ed', 3);
+    assert.notEqual(combat.offer(2.6, 0, 0, 6)?.action, 3_014);
+    step('Run');
+    assert.notEqual(combat.offer(2.61, 0, 0, 6)?.action, 3_014);
+    const dagger = combat.offer(2.6, 0, 0, 6);
+
+    assert.equal(dagger.action, 3_014);
+    combat.committed(dagger);
+    combat.exited(dagger);
+    step('Wait', 899);
+    assert.notEqual(combat.offer(2, 0, 0, 6)?.action, 3_014);
+    step('Wait', 2);
+    assert.equal(combat.offer(2, 0, 0, 6), dagger);
+    step('Walk', 1, 2);
+    assert.notEqual(combat.offer(2, 0, 0, 6)?.action, 3_014);
+});
+
+test('guard pressure does not convert landing recovery or the phase change to a close dagger', (t) => {
+    t.mock.method(Math, 'random', () => 0);
+    const { combat, step } = attempt();
+
+    combat.guardPressure = true;
+    combat.pressure = true;
+    combat.canRespond = true;
+    step('JumpAttack', 25);
+    step('Run');
+    assert.notEqual(combat.offer(2, 0, 0, 6)?.action, 3_014);
+    combat.phaseTwo();
+    assert.equal(combat.offer(2, 0, 0, 6)?.action, 3_025);
 });
 
 test('only an observed, spent native landing opens a short grounded alternative to another jump', (t) => {

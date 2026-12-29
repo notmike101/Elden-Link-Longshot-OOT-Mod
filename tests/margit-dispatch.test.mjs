@@ -1641,7 +1641,7 @@ for (const outcome of ['Turn', 'Tail', 'Run', 'Die', 'JumpAttack_St']) {
             }
         }
 
-        for (let i = 0; i < 26; i++) {
+        for (let i = 0; i < 33; i++) {
             step('BigDamageBack');
         }
 
@@ -2813,7 +2813,7 @@ test('only accumulated player hits break a windup; the opening cannot be chained
             controller.damaged({ ...hit, frame: boss.frame, amount: 2 });
         }
 
-        step(i < 27 ? 'BigDamageBack' : 'Walk');
+        step(i < 34 ? 'BigDamageBack' : 'Walk');
     }
 
     assert.equal(recoils.length, 1);
@@ -2890,18 +2890,175 @@ for (const landing of ['BackStep_Ed', 'JumpAttack', 'Die']) {
             // Even a successful play leaves the native BackStep controller running.
             const planted = boss.position.x;
 
-            for (let i = 0; i < 40; i++) {
+            for (let i = 0; i < 33; i++) {
                 boss.position = { ...boss.position, x: boss.position.x + 0.131 };
                 step('BigDamageBack');
                 assert.equal(boss.position.x, planted);
             }
 
             boss.position = { ...boss.position, x: planted + 0.11 };
+            step('BigDamageBack');
+            step('BigDamageBack');
+            assert.equal(boss.position.x, planted + 0.11, 'a delayed native exit cannot pin the root indefinitely');
             step('Run');
             assert.equal(boss.position.x, planted + 0.11, 'release into normal pursuit');
         }
     });
 }
+
+for (const hz of [30, 60]) {
+    test(`distinct sword contacts earn one finite opening and return to pursuit at ${hz} Hz`, async (t) => {
+        const { step, boss, controller } = attempt(t, 6);
+        const dt = 1 / hz;
+        // Four early hits decay before six steady strikes. Keep hitting through the opening.
+        let hit = 0;
+        let recoilAt;
+
+        boss.life = 40;
+        boss.behaviour = 'Run';
+
+        for (let tick = 0; tick <= 780; tick += 60 / hz) {
+            if (tick % 30 === 0 && (tick < 120 || tick >= 480)) {
+                boss.life--;
+                controller.damaged({ key: boss.key, sourceKind: 'player', amount: 1, life: boss.life, frame: boss.frame });
+                hit++;
+            }
+
+            const age = tick - recoilAt;
+            const rules = step(age <= 72 ? 'BigDamageBack' : 'Run', 0, 0, dt);
+
+            if (recoils.length && recoilAt === undefined) {
+                assert.equal(hit, 10);
+                recoilAt = tick;
+            }
+
+            if (age === 64 || age === 72) {
+                assert.equal(rules.some((rule) => rule.cancel && !rule.name), age === 64);
+            }
+        }
+
+        assert.deepEqual(recoils, [[boss.actor, 0, 'BigDamageBack'], [boss.actor, 0, 'Z_ResumeRun']]);
+        const start = boss.position.z;
+
+        for (let i = 0; i < hz / 2; ++i) {
+            step('Run', 0, 0, dt);
+            await setImmediate();
+        }
+
+        assert.ok(boss.position.z > start);
+    });
+
+    test(`the lockout starts at recoil confirmation and expires on time at ${hz} Hz`, (t) => {
+        const { step, controller, boss } = attempt(t, 2);
+        const hit = { key: boss.key, sourceKind: 'player', life: 30, amount: 1 };
+        /**
+         * Follow one light swing with the shortest legal interval.
+         *
+         * @param {number} count - Sword hits.
+         */
+        const swings = (count) => {
+            for (let i = 0; i < count; i++) {
+                controller.damaged({ ...hit, frame: boss.frame });
+
+                for (let j = 0; j < 0.3 * hz; j++) {
+                    step('Walk', 0, 0, 1 / hz);
+                }
+            }
+        };
+
+        swings(6);
+        assert.equal(recoils.length, 1);
+        step('BigDamageBack', 0, 0, 1 / hz);
+
+        for (let i = 0; i < 2.5 * hz; i++) {
+            if (i === 2.5 * hz - 1) {
+                controller.damaged({ ...hit, frame: boss.frame, amount: 2 });
+            }
+
+            step(i < 1.2 * hz ? 'BigDamageBack' : 'Walk', 0, 0, 1 / hz);
+        }
+
+        swings(5);
+        assert.equal(recoils.length, 1, 'damage just before expiry cannot earn a new break');
+        swings(1);
+        assert.deepEqual(recoils.map(([, , name]) => name), ['BigDamageBack', 'BigDamageBack']);
+    });
+}
+
+for (const outcome of ['absent', 'interrupted', 'death', 'confirmed', 'delayed', 'unrelated']) {
+    test(`an accepted recoil waits for its slot without replaying: ${outcome}`, (t) => {
+        const { step, controller, boss } = attempt(t, 3);
+        const hit = { key: boss.key, sourceKind: 'player', sourceKey: 'arrow', ownerKey: 'link', amount: 5, life: 20 };
+
+        for (let i = 0; i < 3; i++) {
+            controller.damaged({ ...hit, frame: boss.frame });
+            step();
+
+            if (i < 2) {
+                for (let j = 0; j < 16; j++) {
+                    step();
+                }
+            }
+        }
+
+        for (let i = 0; i < 4; i++) {
+            step();
+        }
+
+        if (outcome === 'death') {
+            controller.onPlayerDeath();
+        }
+
+        if (outcome === 'absent' || outcome === 'delayed' || outcome === 'unrelated') {
+            for (let i = 0; i < 30; i++) {
+                step();
+            }
+
+            const moved = boss.position.x + 0.15;
+
+            boss.position = { ...boss.position, x: moved };
+            assert.ok(!step().some((rule) => rule.cancel && !rule.name));
+            assert.equal(boss.position.x, moved);
+
+            if (outcome === 'unrelated') {
+                step('WeaponTripleAttack');
+            }
+        } else {
+            step('BigDamageBack');
+        }
+
+        const next = outcome === 'interrupted' ? 'JumpAttack_St' : 'BigDamageBack';
+        const rules = step(outcome === 'absent' ? 'Walk' : next);
+
+        assert.equal(rules.some((rule) => rule.cancel && !rule.name), outcome === 'confirmed' || outcome === 'delayed');
+        assert.deepEqual(recoils, [[boss.actor, 0, 'BigDamageBack']]);
+    });
+}
+
+test('widely spaced pokes and duplicate damage reports cannot manufacture a break', (t) => {
+    const { step, controller, boss } = attempt(t, 3);
+    const hit = { key: boss.key, sourceKind: 'player', amount: 1, life: 30 };
+
+    for (let i = 0; i < 7; i++) {
+        controller.damaged({ ...hit, frame: boss.frame });
+
+        for (let j = 0; j < 120; j++) {
+            step();
+        }
+    }
+
+    const frame = boss.frame;
+
+    for (let i = 0; i < 7; i++) {
+        controller.damaged({ ...hit, frame });
+
+        for (let j = 0; j < 18; j++) {
+            step();
+        }
+    }
+
+    assert.deepEqual(recoils, []);
+});
 
 test('rapid heavy hits cannot compress a poise break into the first second', (t) => {
     const { step, controller, boss } = attempt(t, 2);
@@ -2917,7 +3074,7 @@ test('rapid heavy hits cannot compress a poise break into the first second', (t)
     assert.deepEqual(recoils, [[boss.actor, 0, 'BigDamageBack']]);
 });
 
-test('poise recovery after two quiet seconds is gradual, not an instant reset', (t) => {
+test('poise recovery after the quiet period is gradual, not an instant reset', (t) => {
     const { step, controller, boss } = attempt(t, 2);
     const hit = { key: boss.key, actor: boss.actor, amount: 2, life: 30, sourceKind: 'player' };
 
@@ -2929,7 +3086,7 @@ test('poise recovery after two quiet seconds is gradual, not an instant reset', 
 
     controller.damaged({ ...hit, frame: boss.frame });
 
-    for (let i = 0; i < 75; i++) {
+    for (let i = 0; i < 97; i++) {
         step();
     }
 
@@ -3096,8 +3253,9 @@ test('pressured native landing keeps the live clip at normal speed, then recover
     assert.equal(clear.mock.callCount(), 1);
 });
 
-test('native A4 protects the shield contact without displacing damage, death or retreat', (t) => {
-    const { step, boss } = attempt(t, 3);
+test('after repeated blocks native A4 protects only its light contact, independent of the shoulder buttons', (t) => {
+    const { step, boss, controller } = attempt(t, 3);
+    const block = { type: 'Player', sourceKey: boss.key, ownerKey: boss.key, reaction: 'held' };
     const game = api['longshot/game'].default;
 
     game.flags = {
@@ -3111,10 +3269,17 @@ test('native A4 protects the shield contact without displacing damage, death or 
     t.after(() => {
         delete game.flags;
     });
-    t.mock.method(api['longshot/input'].pad, 'state', () => ({ connected: true, buttons: { zr: true } }));
+    const buttons = { zl: true, r: false, zr: false };
+
+    t.mock.method(api['longshot/input'].pad, 'state', () => ({ connected: true, buttons }));
     t.mock.method(api['longshot/player'].default, 'actor', () => ({ onGround: true, behaviour: 'LockOnWait' }));
 
+    controller.guarded({ ...block, frame: boss.frame });
+    step('Repel');
+    controller.guarded({ ...block, frame: boss.frame });
+
     for (let frame = 0; frame < 48; frame++) {
+        buttons.r = frame % 2 === 1;
         const rules = step('WeaponAttackChance');
         const blocked = rules.filter((r) => r.cancel);
 
@@ -3124,10 +3289,11 @@ test('native A4 protects the shield contact without displacing damage, death or 
 });
 
 for (const [action, frame] of [[3_000, 37], [3_006, 45], [3_011, 23], [3_025, 27], [3_034, 86]]) {
-    test(`a braced shield keeps ${action} playing through the cane contact only`, (t) => {
+    test(`repeated guards keep ${action} playing through the cane contact only`, (t) => {
         const { step, boss, controller, run } = attempt(t, 3, 0);
         const move = spectral.find((row) => row.action === action);
-        const input = { connected: true, buttons: { zr: false } };
+        const input = { connected: true, buttons: { zl: true, r: false, zr: true } };
+        const block = { type: 'Player', sourceKey: boss.key, ownerKey: boss.key, reaction: 'held' };
         const link = { onGround: true, behaviour: 'LockOnWait' };
         const game = api['longshot/game'].default;
         let shield = 'Weapon_Shield_Hylia';
@@ -3162,8 +3328,11 @@ for (const [action, frame] of [[3_000, 37], [3_006, 45], [3_011, 23], [3_025, 27
          */
         const repelled = () => step(move.command, action, frame).find((r) => r.name === 'Repel' && r.cancel);
 
-        assert.ok(!repelled(), 'lock-on alone is not a block');
-        input.buttons.zr = true;
+        assert.ok(!repelled(), 'even a held shoulder button does not remove the first opening');
+        controller.guarded({ ...block, frame: boss.frame });
+        assert.ok(!repelled(), 'one guard is not repeated pressure');
+        controller.guarded({ ...block, frame: boss.frame });
+        input.buttons.zr = false;
         boss.onGround = action !== 3_006;
         assert.deepEqual(repelled(), { key: boss.key, name: 'Repel', slot: 0, cancel: true });
         boss.onGround = true;
@@ -3175,9 +3344,8 @@ for (const [action, frame] of [[3_000, 37], [3_006, 45], [3_011, 23], [3_025, 27
         link.onGround = false;
         assert.ok(!repelled(), 'never suppress recoil for a sidehop in flight');
         link.onGround = true;
-        input.buttons.zr = false;
-        assert.ok(!repelled(), 'an unguarded step is not a block');
-        input.buttons.zr = true;
+        input.buttons.r = true;
+        assert.ok(repelled(), 'ZL with R guards just like ZL alone');
         link.behaviour = 'BackFlip';
         assert.ok(!repelled());
         link.behaviour = 'LockOnWait';
@@ -3216,6 +3384,57 @@ test('a repelled cane leaves the non-looping body to finish instead of pinning t
     assert.deepEqual(recoils, []);
 });
 
+for (const respite of ['damage', 'expiry']) {
+    test(`a poke preserves repeated guard pressure but ${respite} restores the next light opening`, (t) => {
+        const { step, boss, controller } = attempt(t, 2, 0);
+        const block = { type: 'Player', sourceKey: boss.key, ownerKey: boss.key, reaction: 'held' };
+        const link = { behaviour: 'InterruptGuard', onGround: true };
+        const game = api['longshot/game'].default;
+
+        t.mock.method(api['longshot/player'].default, 'actor', () => link);
+        game.flags = {
+            /**
+             * Keep the shield equipped during recovery.
+             *
+             * @returns {string} Current shield.
+             */
+            text: () => 'Weapon_Shield_Hylia',
+        };
+        t.after(() => {
+            delete game.flags;
+        });
+        controller.guarded({ ...block, frame: boss.frame });
+        step('Repel');
+        controller.guarded({ ...block, frame: boss.frame });
+        controller.damaged({ key: boss.key, frame: boss.frame, amount: 1, life: 39, sourceKind: 'player' });
+        assert.notEqual(step()[0].replace, 'Z_MargitKnife3014', 'wait for control after guard impact');
+        link.behaviour = 'LockOnMove';
+        assert.equal(step()[0].replace, 'Z_MargitKnife3014');
+
+        for (let frame = 0; frame < 36; frame++) {
+            step('WeaponAttackChance');
+        }
+
+        assert.ok(step('WeaponAttackChance').some((r) => r.name === 'Repel' && r.cancel));
+
+        if (respite === 'damage') {
+            controller.damaged({ type: 'Player', sourceKey: boss.key, ownerKey: boss.key, frame: boss.frame, amount: 4 });
+        } else {
+            for (let i = 0; i < 215; i++) {
+                step('Repel');
+            }
+        }
+
+        step('Walk');
+
+        for (let frame = 0; frame < 36; frame++) {
+            step('WeaponAttackChance');
+        }
+
+        assert.ok(!step('WeaponAttackChance').some((r) => r.name === 'Repel' && r.cancel));
+    });
+}
+
 test('held shield contact keeps native recoil speed and a second hold draws the phase-one counter', (t) => {
     const { step, controller, boss } = attempt(t, 3, 0);
     const rates = t.mock.method(actors, 'setAnimRate');
@@ -3246,11 +3465,9 @@ for (const reaction of ['held', 'staggered', 'knockedBack']) {
         controller.guarded({ ...block, nayrusLove: true });
         assert.notEqual(step()[0].replace, slash);
 
-        if (reaction !== 'staggered') {
-            controller.guarded(block);
-            controller.guarded(block);
-            assert.notEqual(step()[0].replace, slash, 'one heavy block is not a guard break');
-        }
+        controller.guarded(block);
+        controller.guarded(block);
+        assert.notEqual(step()[0].replace, slash, 'one block cannot earn a response twice');
 
         controller.guarded({ ...block, frame: boss.frame });
         assert.ok(!step('Repel').some((rule) => rule.replace));

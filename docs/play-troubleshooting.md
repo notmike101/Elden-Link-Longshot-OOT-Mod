@@ -22,6 +22,11 @@ After **Margit defeated**, save normally. Return to the clearing, release ZL and
 - If Link falls, the boss HUD fades and Margit's victory line can play. The game controls the death movie and may hold Margit still during it.
 - The footwork update changes walking, retreat and attack animations. If you have an older overlay (through `bee426c`), [rebuild from the original pre-motion transfer](private-inputs.md#on-the-new-pc). Use a new folder, not an upgraded overlay, even if your copy already fixed the `22586aa` boss pack.
 
+### Combat changes in source only (unreleased)
+
+- An isolated block can still make Margit recoil. Block twice within six seconds and he can finish a light cane swing against your shield instead. Your shield still blocks. In the first phase, watch for a close dagger reply. Taking a hit or going seven seconds without another block ends this pressure.
+- Keep landing hits to break Margit’s stance. Six light hits or three heavy ones can make him reel for about a second. He starts recovering poise after 2.75 seconds without a qualifying hit. He can finish a protected landing or phase change first. Hits in the first 2.5 seconds after a break still deal damage but don’t build another break.
+
 ## Diagnose a problem
 
 | Symptom | Next step |
