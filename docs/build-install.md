@@ -52,7 +52,7 @@ python tools/visuals/test_visuals.py
 if ($LASTEXITCODE) { throw 'Visual staging test failed' }
 ```
 
-The optional motion reconstruction test is skipped unless you set `$env:MARGIT_PRE_MOTION` to your authorized **pre-motion** `overlay` folder. To exercise an already built kit use `python tests/test_kit.py dist/0.5.0/Margit-Tools-0.5.0.zip`. Use only a trusted archive: this test runs extracted code. To inspect source-only discovery manually:
+The optional motion reconstruction test covers the older public converter, not the current private banks. It is skipped unless you set `$env:MARGIT_PRE_MOTION` to your authorized **pre-motion** `overlay` folder. To exercise an already built kit use `python tests/test_kit.py dist/0.5.0/Margit-Tools-0.5.0.zip`. Use only a trusted archive: this test runs extracted code. To inspect source-only discovery manually:
 
 ```powershell
 $scratch = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))).FullName
@@ -66,7 +66,7 @@ python tools/install.py remove --profile $scratch
 Use [your verified, current private inputs](private-inputs.md), not a pre-motion copy or a source mod. Back up your saves. Create a separate Longshot profile, disable any previous copy and close the game. Use the **profile directory**, not `mods`, the default profile, a game directory or a modpack.
 
 ```powershell
-$assets = Read-Host 'Full path of the folder ABOVE the upgraded overlay'
+$assets = Read-Host 'Full path of the verified transfer folder ABOVE overlay'
 $profileDir = Read-Host 'Full path of the existing, closed profile'
 python tools/install.py install --authorized --assets $assets --profile $profileDir
 if ($LASTEXITCODE) { throw 'Do not enable this installation' }
@@ -80,7 +80,7 @@ The installer checks the selected files, creates the HUD, effects and cue sounds
 
 **Updating from an earlier 0.5.0 build?** `a4f186b` shipped the previous combat changes. `05340bc` added measurement tools and `bee426c` added development checks and research. Neither changed the playable encounter or its animation banks. The version number alone cannot tell you whether your overlay includes the new footwork.
 
-For those builds or earlier ones, [rebuild the private overlay](private-inputs.md#on-the-new-pc) from the original pre-motion transfer into a new folder. Do not use an old upgraded overlay as input, even if you already replaced the `22586aa` boss pack.
+Use a [matching current private transfer](private-inputs.md#on-the-new-pc). The public converter cannot upgrade older banks to this revision. If you only have an older overlay, keep your existing installation. Replacing the `22586aa` boss pack alone is not sufficient.
 
 Disable the mod and close the game first. For an update, back up the profile and repeat the private installation with the matching new inputs and the same profile. Identical files are retained. A source-only install cannot replace a private one. If you changed installed files or the receipt is missing, move the folder aside after backing it up; do not bypass the ownership check.
 

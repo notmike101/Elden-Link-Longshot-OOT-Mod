@@ -3,7 +3,6 @@ import type { ActorInfo, AnimationRule, BoneState, Rotation } from 'longshot';
 import actors from 'longshot/actors';
 import game from 'longshot/game';
 import { model, world } from 'longshot/gfx';
-import { pad } from 'longshot/input';
 import log from 'longshot/log';
 import { ray } from 'longshot/world';
 
@@ -66,12 +65,10 @@ function caneActive(action: number, frame: number) {
 /**
  * The guard callback arrives after Repel. Check the shield before the next native contact.
  *
- * @returns Whether Link is holding guard with a shield equipped.
+ * @returns Whether Link has a shield equipped.
  */
-function braced() {
-    const input = pad.state();
-
-    return input.connected && input.buttons.zr && has('game.flags.text') && !!game.flags.text('PlayerStatus.EquipShield');
+function shieldEquipped() {
+    return has('game.flags.text') && !!game.flags.text('PlayerStatus.EquipShield');
 }
 
 /**
@@ -221,6 +218,7 @@ export class SpectralCombat {
     private plantRules?: ReturnType<typeof bodyRules>;
     private readonly shieldRules: Partial<Record<'single' | 'strike' | 'setup', Array<AnimationRule>>> = {};
     private readonly pivotRules: Partial<Record<keyof typeof turnPlayback, Array<AnimationRule>>> = {};
+    private readonly idlePivotRules: Partial<Record<keyof typeof turnPlayback | 'fixed', Array<AnimationRule>>> = {};
     private transformRules?: ReturnType<typeof bodyRules>;
     private landingRules?: Array<AnimationRule>;
     private flightRules?: Array<AnimationRule>;
@@ -266,6 +264,8 @@ export class SpectralCombat {
     private groundedFrame = 0;
     private takeoff?: ReturnType<typeof motionPlan>;
     private hammerRoot?: Point;
+    private retreatRoot?: Point;
+    private retreatFrame = 0;
     private landed = false;
     private footing?: { point?: Point; origin: Point };
     private ready = false;
@@ -273,6 +273,7 @@ export class SpectralCombat {
     private strike?: Strike;
     private receipt?: Strike;
     private pulseWindow = -1;
+    private pulseFrame = 0;
     private burstPlaced = false;
 
     /**
@@ -407,8 +408,9 @@ export class SpectralCombat {
      * @param move - Confirmed private action.
      * @param frame - Current source sample.
      * @param range - Horizontal separation.
+     * @param dt - Unpaused seconds since the previous update.
      */
-    private pulseDamage(boss: ActorInfo, target: Point, move: SpectralAction, frame: number, range: number) {
+    private pulseDamage(boss: ActorInfo, target: Point, move: SpectralAction, frame: number, range: number, dt: number) {
         if (move.action !== 3_035) {
             return;
         }
@@ -430,7 +432,22 @@ export class SpectralCombat {
             this.strike = this.run.own(new Strike('sword', target));
         }
 
-        if (frame < move.pulses[active][0] || !this.strike?.actorKey) {
+        const [start, end] = move.pulses[active];
+
+        if (frame < start || !this.strike) {
+            return;
+        }
+
+        // A stalled pose cannot extend the inclusive 30 Hz window, even while the spawn is pending.
+        this.pulseFrame = this.previous < start ? frame : Math.max(frame, this.pulseFrame + 30 * dt);
+
+        if (this.pulseFrame >= end + 1) {
+            this.retireStrike();
+
+            return;
+        }
+
+        if (!this.strike.actorKey) {
             return;
         }
 
@@ -524,6 +541,7 @@ export class SpectralCombat {
         this.planted = undefined;
         this.takeoff = undefined;
         this.hammerRoot = undefined;
+        this.retreatRoot = undefined;
         this.footing = undefined;
         this.landed = false;
         this.pulseWindow = -1;
@@ -752,11 +770,11 @@ export class SpectralCombat {
      * Never cancel a native BackStep: replaying the landing cannot restart the donor's behaviour.
      *
      * @param key - Attempt-owned body.
-     * @param [protectedTake] - A transition, leap or settle owns the pose through voluntary taunts.
+     * @param [protectedTake] - A transition, leap or settle holds through taunts; an idle pivot allows a native single.
      * @param [alternate] - Let the native donor correct a wide turn with the other pivot.
      * @param [shield] - Keep a light cane stroke playing through a held block.
      */
-    private holdStrike(key: string, protectedTake: boolean | 'flight' | 'landing' = false,
+    private holdStrike(key: string, protectedTake: boolean | 'flight' | 'landing' | 'pivot' = false,
         alternate?: keyof typeof turnPlayback, shield = false) {
         if (!this.plantRules) {
             this.plantRules = handoffs.map((name) => ({ key, name, slot: 0, cancel: true }));
@@ -771,6 +789,14 @@ export class SpectralCombat {
                 ? { key, slot: 0, name: alternate, ...turnPlayback[alternate] }
                 : rule);
             rules = this.pivotRules[alternate];
+        }
+
+        if (protectedTake === 'pivot') {
+            // Cancelling this one-shot opener can strand the JumpAttack donor on its turn slot.
+            const pivot = alternate ?? 'fixed';
+
+            this.idlePivotRules[pivot] ??= rules.filter((rule) => rule.name !== 'WeaponAttackChance');
+            rules = this.idlePivotRules[pivot];
         } else if (protectedTake) {
             this.transformRules ??= [
                 ...this.plantRules,
@@ -920,6 +946,12 @@ export class SpectralCombat {
             position = point;
             this.footing = undefined;
 
+            // The hand renders the accepted step one update before the actor reports it.
+            if (move.releases.length && boss.onGround && boss.behaviour !== 'BackStep' && boss.behaviour !== 'JumpAttack') {
+                this.retreatRoot = point;
+                this.retreatFrame = boss.frame + 1;
+            }
+
             if (frame > plan.end && (this.linked || this.stride)) {
                 this.planted = point;
                 this.groundedFrame = boss.frame;
@@ -963,10 +995,13 @@ export class SpectralCombat {
 
         const yaw = boss.rotation.yaw;
         const delta = ((bearing(boss.position, target) - yaw + 540) % 360) - 180;
-        const limit = 120 * Math.min(dt, 0.05);
+        const error = Math.abs(delta);
 
-        if (Math.abs(delta) > 0.5 && Math.abs(delta) <= 90 && limit > 0) {
-            actors.setRotation(boss.actor, { ...boss.rotation, yaw: yaw + Math.max(-limit, Math.min(limit, delta)) });
+        if (error > 0.5 && error <= 90 && dt > 0) {
+            // Brake inside the last 12 degrees instead of snapping through the remaining arc.
+            const step = Math.min(120, error * 10) * Math.min(dt, 0.05);
+
+            actors.setRotation(boss.actor, { ...boss.rotation, yaw: yaw + Math.sign(delta) * step });
         }
     }
 
@@ -983,7 +1018,7 @@ export class SpectralCombat {
     private present(boss: ActorInfo, target: Point, move: SpectralAction, pose: Grip | undefined, frame: number, rootBlocked: boolean) {
         if (!this.aim && (frame >= move.lock || move.action === 3_024)) {
             this.aim = { ...target };
-            this.heading = boss.rotation ?? undefined;
+            this.heading = boss.rotation ? { ...boss.rotation } : undefined;
         }
 
         if (rootBlocked) {
@@ -1071,17 +1106,43 @@ export class SpectralCombat {
     }
 
     /**
-     * A confirmed grip can cross a same-weapon blend, but it still needs a live hand.
+     * Use the rendered root for the held model only. A throw always leaves the measured hand.
      *
      * @param boss - Current owner.
-     * @param move - Accepted successor.
+     * @param move - Sampled attack.
+     * @param frame - Confirmed clip sample or the last visible frame during a clock gap.
+     * @returns Accepted root for this pose, otherwise use actor telemetry.
+     */
+    private gripRoot(boss: ActorInfo, move: SpectralAction, frame: number) {
+        if (move !== this.active) {
+            return;
+        }
+
+        const step = this.retreatRoot;
+
+        if (step && this.retreatFrame === boss.frame && frame < move.releases[0]
+            && boss.onGround && boss.behaviour !== 'BackStep' && boss.behaviour !== 'JumpAttack'
+            && boss.position && distance(boss.position, step) <= 0.6 && Math.abs(boss.position.y - step.y) <= 0.5) {
+            return step;
+        }
+
+        return this.hammerRoot;
+    }
+
+    /**
+     * A grip can follow a live hand through a clock gap or a same-weapon blend.
+     *
+     * @param boss - Current owner.
+     * @param move - Current take or accepted successor.
      * @param bones - Current pose, not the last grip in world space.
      */
     private carryGrip(boss: ActorInfo, move: SpectralAction, bones: ReadonlyArray<BoneState> | null | undefined) {
-        const pose = bones && boss.life !== 0 && move.weapon !== 'Staff' && grip(boss, bones, move.weapon);
+        const active = move === this.active;
+        const pose = bones && boss.life !== 0 && move.weapon !== 'Staff'
+            && grip(boss, bones, move.weapon, this.gripRoot(boss, move, this.previous));
 
         if (pose) {
-            this.showGrip(move, models.get(move.weapon)!, pose, 0);
+            this.showGrip(move, models.get(move.weapon)!, pose, active ? this.previous : 0);
         } else {
             this.releaseGrip();
         }
@@ -1112,29 +1173,30 @@ export class SpectralCombat {
 
             this.conflictingClock = !!clock && spectral.some((other) => Math.abs(clock.y * 10_000 - other.action) <= 0.01);
 
-            if (this.held && ((this.linked && !this.active) || this.pending === move)) {
+            const handoff = (this.linked && !this.active) || this.pending === move;
+
+            if (this.held && (handoff || (!clock && bones && move === this.active))) {
                 this.carryGrip(boss, move, this.conflictingClock ? undefined : bones);
             }
 
             return;
         }
 
-        // The actor snapshot trails the rendered leap root by two samples during descent.
+        const frame = Math.round(clock.x * 1_000_000) / 1_000;
         const pose = move.weapon !== 'Staff'
-            ? grip(boss, bones, move.weapon, move === this.active ? this.hammerRoot : undefined)
+            ? grip(boss, bones, move.weapon, this.gripRoot(boss, move, frame))
             : undefined;
 
         if (move.weapon !== 'Staff' && !pose) {
             this.missingPose = true;
 
-            if (this.held && !this.active) {
+            if (this.held) {
                 this.releaseGrip();
             }
 
             return;
         }
 
-        const frame = Math.round(clock.x * 1_000_000) / 1_000;
         const transition = move === this.active ? this.combat.transforming : move === this.combat.reserved;
         const end = transition && move.action === 3_026 ? move.end : move.recover;
         const leap = leaps[move.action];
@@ -1162,7 +1224,7 @@ export class SpectralCombat {
      * @param planted - Hold a native pivot until its authored cancel frame.
      * @param sample - Body observation shared with the poise check.
      * @param [rootBlocked] - A controller correction already owns this update's root.
-     * @param [guardStance] - Link is grounded and free to use his shield.
+     * @param [guardStance] - Repeated blocks while Link can still guard on the ground.
      * @returns Sample crossing and any newly confirmed ground impact.
      */
     update(boss: ActorInfo, target: Point, name: string, dt: number, range: number, room: number,
@@ -1328,6 +1390,8 @@ export class SpectralCombat {
 
         // The accepted leap can trail its play request by a few Walk samples, then trail its slot by a few poses.
         if (!move || (move.command !== name && !(recoveryWalk && this.blending))) {
+            const idle = !this.active && !this.pending;
+
             if (this.active || this.linked || this.blending) {
                 this.exit();
             }
@@ -1349,16 +1413,22 @@ export class SpectralCombat {
             const next = this.offer(boss, target, range, room);
 
             // A settle beat sustains at its last frame; donor requests must not erase the hold.
-            if ((planted && !next) || name === 'Z_SettleCrouch' || name === 'Z_SettleRise') {
-                const correcting = (name === 'Turn' || name === 'QuickTurn') && range > 5 && boss.behaviour === 'Turn'
-                    && grounded && boss.life !== 0 && !this.combat.current && !this.combat.reserved;
+            const settling = name === 'Z_SettleCrouch' || name === 'Z_SettleRise';
+
+            if ((planted && !next) || settling) {
+                const turning = name === 'Turn' || name === 'QuickTurn';
+                const free = turning && grounded && boss.life !== 0 && !staff && !this.combat.reserved;
+                const correcting = free && range > 5 && boss.behaviour === 'Turn';
+                const idlePivot = free && idle && boss.life && (boss.behaviour === 'Turn' || boss.behaviour === 'Wait'
+                    || boss.behaviour === 'Strafe' || boss.behaviour === 'Run' || boss.behaviour === 'Walk');
                 const alternate = name === 'Turn' ? 'QuickTurn' : 'Turn';
 
-                this.holdStrike(boss.key, name === 'Z_SettleCrouch' || name === 'Z_SettleRise', correcting ? alternate : undefined);
-                this.blockingPivot = this.armed && (name === 'Turn' || name === 'QuickTurn');
+                this.holdStrike(boss.key, idlePivot ? 'pivot' : settling, correcting ? alternate : undefined);
+                this.blockingPivot = this.armed && turning;
             } else {
                 // Strafe also carries Walk after J1. Let an active punish finish before taking that stride.
-                const landingStride = boss.behaviour === 'Walk' || (boss.behaviour === 'Strafe' && this.combat.actionable);
+                const landingStride = (boss.behaviour === 'Walk' && range > closeReversal)
+                    || (this.combat.actionable && (boss.behaviour === 'Walk' || boss.behaviour === 'Strafe'));
                 const postJump = this.combat.afterLanding && grounded && !planted && !rootBlocked && !this.recovery
                     && name === 'Walk' && landingStride && next && next !== this.combat.reserved
                     && (next.weapon !== 'Staff' || next.action === 3_011);
@@ -1381,7 +1451,7 @@ export class SpectralCombat {
                         return;
                     }
 
-                    if (actors.play(boss.actor, 0, command, { blend: blendFrames })) {
+                    if (actors.play(boss.actor, 0, command, { blend: Math.min(blendFrames, next.lock - 1) })) {
                         this.offered = next;
                         this.diagWaiting = next;
                         this.blending = 1;
@@ -1398,7 +1468,7 @@ export class SpectralCombat {
                 const shield = !next && guardStance && staffDonor && boss.life !== 0
                     && staff?.action.id === 'single' && staff.clock !== null
                     && staff.clock >= staff.action.beats[0].contact.active[0][0] - 1
-                    && staff.clock < staff.action.beats[0].contact.active[0][1] && braced();
+                    && staff.clock < staff.action.beats[0].contact.active[0][1] && shieldEquipped();
 
                 this.stride = this.arm(boss, next, range, shield);
 
@@ -1438,7 +1508,7 @@ export class SpectralCombat {
             this.diagClockMismatch++;
 
             if (this.active && this.missingPose && !this.pending && ++this.blending <= 2) {
-                // Hold the last rendered grip, never its damage. A conflicting clock still exits immediately.
+                // Bridge a dropped pose for two updates. An explicitly missing hand already retired the grip.
                 this.retireStrike();
                 this.holdStrike(boss.key, this.combat.transforming || !!leaps[move.action]);
 
@@ -1511,7 +1581,7 @@ export class SpectralCombat {
         } else if (!leap) {
             // Locking aim is not a recovery cue. Keep the donor from erasing the actual contact.
             const shield = guardStance && staffDonor && boss.life !== 0 && frame >= this.previous
-                && caneActive(move.action, frame) && braced();
+                && caneActive(move.action, frame) && shieldEquipped();
 
             this.holdStrike(boss.key, protectedTake, undefined, shield);
         }
@@ -1528,19 +1598,19 @@ export class SpectralCombat {
 
         if (frame >= end && boss.life !== 0 && !settle && boss.behaviour !== 'InterruptRepelled'
             && (this.linked || this.stride || move.action === 3_024)
-            && ((!handoff && !setup) || grounded)) {
+            && (grounded || (boss.behaviour === 'JumpAttack' && !handoff && !setup))) {
             // A stationary attack can outlast the private clip. Do not walk in place on that donor.
             const stationary = attackDonor && !setup && !!boss.velocity
                 && boss.velocity.x ** 2 + boss.velocity.z ** 2 < 0.001 ** 2;
             const gait = boss.behaviour === 'Run' ? 'Z_ResumeRun' : 'Walk';
             const stride = stationary ? 'NoGuardWait' : gait;
 
-            if (move.action === 3_024) {
-                actors.play(boss.actor, 0, 'QuickTurn', { blend: 6, rate: turnPlayback.QuickTurn.rate });
-            } else if (boss.behaviour === 'JumpAttack') {
+            if (boss.behaviour === 'JumpAttack') {
                 // The donor waits for the displaced take to end. A looping Walk leaves it pinned.
                 actors.stopAnimation(boss.actor, 0, { blend: 6 });
-            } else if ((!attackDonor || (this.active && grounded && !this.pending))
+            } else if (move.action === 3_024) {
+                actors.play(boss.actor, 0, 'QuickTurn', { blend: 6, rate: turnPlayback.QuickTurn.rate });
+            } else if ((!attackDonor || (this.active && !this.pending))
                 && actors.play(boss.actor, 0, stride, { blend: 9 }) && !this.pending && stride !== 'Z_ResumeRun' && (setup || attackDonor)) {
                 this.recovery = {
                     donor: boss.behaviour, phase: this.run.phase, frame: boss.frame + 1, setup, stationary,
@@ -1551,7 +1621,7 @@ export class SpectralCombat {
 
         if (frame < this.previous || frame >= end) {
             // Protect the very first settle sample, before the new slot is observable.
-            if (settle && actors.play(boss.actor, 0, leaps[move.action] ? 'Z_SettleCrouch' : 'Z_SettleRise', { blend: 8 })) {
+            if (settle && grounded && actors.play(boss.actor, 0, leaps[move.action] ? 'Z_SettleCrouch' : 'Z_SettleRise', { blend: 8 })) {
                 this.holdStrike(boss.key, true);
                 this.exit();
 
@@ -1603,7 +1673,7 @@ export class SpectralCombat {
             this.holdStrike(boss.key, this.hammerRoot && frame < leap.impact ? 'flight' : guard);
         }
 
-        this.pulseDamage(boss, target, move, frame, range);
+        this.pulseDamage(boss, target, move, frame, range, dt);
         this.previous = frame;
 
         if (!this.pending && !this.interrupted && angle !== undefined) {

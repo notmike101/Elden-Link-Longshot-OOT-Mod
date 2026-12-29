@@ -18,6 +18,8 @@ const turns = {
 };
 
 const reversalRate = 480;
+// A full reversal needs 0.375 s at cruise, plus 0.1 s for the two ramps.
+const reversalAcceleration = reversalRate / 0.1;
 
 /**
  * Ease into and out of a movement, holding both endpoints across missed frames.
@@ -29,6 +31,24 @@ function smooth(phase: number) {
     const t = Math.max(0, Math.min(1, phase));
 
     return t * t * (3 - 2 * t);
+}
+
+/**
+ * Integrate smoothstep velocity ramps around a constant-speed middle third.
+ *
+ * @param phase - Elapsed fraction of the ground move.
+ * @returns Distance fraction with zero speed and acceleration at both plants.
+ */
+function groundTravel(phase: number) {
+    const v = 3 * Math.max(0, Math.min(phase, 1 - phase));
+
+    if (v >= 1) {
+        return 1.5 * phase - 0.25;
+    }
+
+    const ramp = 0.5 * v * v * v * (1 - 0.5 * v);
+
+    return phase < 0.5 ? ramp : 1 - ramp;
 }
 
 // The feet can touch before the movement command ends. Hold them there through impact.
@@ -63,6 +83,7 @@ export class Locomotion {
     private plantFrames = 0;
     planted = false;
     private heading?: number;
+    private reversalSpeed = 0;
     private speed = 0;
     private settle = 0;
 
@@ -85,6 +106,7 @@ export class Locomotion {
         this.carrier = '';
         this.pivot = undefined;
         this.heading = undefined;
+        this.reversalSpeed = 0;
         this.settle = 0;
         this.planted = false;
     }
@@ -100,6 +122,7 @@ export class Locomotion {
     align(yaw: number, delta: number, dt: number) {
         const limit = 150 * Math.min(dt, 1 / 30);
 
+        this.reversalSpeed = 0;
         this.heading = yaw + Math.max(-limit, Math.min(limit, delta));
 
         return this.heading;
@@ -163,32 +186,52 @@ export class Locomotion {
 
         // Integrate from the command, not the actor snapshot which can trail it by three updates.
         const heading = this.heading ?? yaw;
-        const delta = ((bearing(from, target) - heading) % 360 + 540) % 360 - 180;
+        let delta = ((bearing(from, target) - heading) % 360 + 540) % 360 - 180;
 
         if (turning) {
             // Only a different carrier restarts the cancel window, not a change in steering range.
             if (this.carrier !== name) {
                 this.carrier = name;
                 this.plantFrames = 0;
+                this.reversalSpeed = 0;
             }
 
+            const close = distance(from, target) <= closeReversal;
+            const tick = close ? Math.min(dt, 1 / 30) : dt;
+
             this.planted = this.plantFrames < turns[name].cancel;
-            this.plantFrames += 30 * dt;
+            this.plantFrames += 30 * tick;
 
             /* DER-M1: a close-range reversal completes within half a second. The bound
                carriers have no root tracks to step on, so inside the melee band cut the
                reversal to the observed window instead of trailing the 35/40-frame curve. */
-            if (distance(from, target) <= closeReversal) {
+            if (close) {
                 this.pivot = undefined;
-                const limit = reversalRate * dt;
 
-                this.heading = heading + Math.max(-limit, Math.min(limit, delta));
-                this.planted &&= Math.abs(delta) > 0.5;
+                // A target crossing the rear seam within one capped step must not reverse the plant.
+                if (Math.abs(delta) > 180 - reversalRate / 30 && delta * this.reversalSpeed < 0) {
+                    delta += 360 * Math.sign(this.reversalSpeed);
+                }
+
+                const direction = Math.sign(delta);
+                const error = Math.abs(delta);
+                const prior = Math.max(0, this.reversalSpeed * direction);
+                const gain = reversalAcceleration * tick;
+                const speed = Math.min(reversalRate, prior + gain);
+
+                // Brake on the stopping-distance curve, including a partial last tick.
+                const brake = Math.max(0, Math.sqrt(2 * reversalAcceleration * error) - gain);
+                const step = Math.min((prior + speed) * tick / 2, error - brake * brake / (2 * reversalAcceleration));
+
+                this.reversalSpeed = direction * Math.min(speed, brake);
+                this.heading = heading + direction * step;
+                this.planted &&= error > 0.5;
                 this.settle = 0.15;
 
                 return this.heading;
             }
 
+            this.reversalSpeed = 0;
             const turn = turns[name];
 
             if (this.pivot?.name !== name) {
@@ -293,7 +336,7 @@ export function motionPlan(action: number, frame: number, origin: Point, mark: P
         dx = mark.x - origin.x - leap.reach * x + leap.side * z;
         dz = mark.z - origin.z - leap.reach * z - leap.side * x;
     } else {
-        // Smoothstep peaks at 1.5 times average speed. Leave margin under the 0.6 m probe limit.
+        // Ground travel peaks at 1.5 times average speed. Leave margin under the 0.6 m probe limit.
         const range = distance(mark, origin);
         const limit = Math.max(0, end - start) * 0.35;
         let step: number;
@@ -327,7 +370,8 @@ export function motionPlan(action: number, frame: number, origin: Point, mark: P
 export function rootAt(move: ReturnType<typeof motionPlan>, frame: number, floor: number): Point {
     const { origin, start, end, leap, dx, dz } = move;
     const stop = leap?.touch ?? end;
-    const weight = stop > start ? smooth((frame - start) / (stop - start)) : 0;
+    const progress = stop > start ? (frame - start) / (stop - start) : 0;
+    const weight = leap ? smooth(progress) : groundTravel(progress);
     let lift = 0;
 
     if (leap && frame >= start && frame < leap.touch) {

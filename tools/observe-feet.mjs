@@ -98,6 +98,13 @@ const terrain = { ground: true, objects: false, characters: false, water: false,
 let rayFailures = 0;
 let overflow = false;
 
+/* Frozen-hold inference: the longshot API exposes actors.freeze (set-only) with no
+   getter, so `frozen` latches from a static stretch (poseDelta~0, root unchanged,
+   onGround) over FROZEN_K frames. Mirrored offline by tools/loss_hold.py. */
+const FROZEN_K = 30;
+const FROZEN_EPS = 1e-3;
+const frozenHist = [];
+
 /**
  * Write only into the requesting frame's joint record, never the latest frame.
  *
@@ -186,12 +193,24 @@ const hook = game.update.on(({ dt }) => {
     const marker = bones.find((j) => j.name === 'L_Spear')?.translation;
     const id = marker?.y * 10_000;
     const timed = id >= 2_999.99 && id < 3_040 && Math.abs(id - Math.round(id)) < 0.01;
+    const poseDelta = continuous ? delta(previous.basis, basis) : null;
+
+    frozenHist.push([poseDelta, actor.position.x, actor.position.z, actor.onGround === true]);
+
+    if (frozenHist.length > FROZEN_K) {
+        frozenHist.shift();
+    }
+
+    const first = frozenHist[0];
+    const frozen = frozenHist.length === FROZEN_K
+        && frozenHist.every((h) => h[0] !== null && h[0] < FROZEN_EPS
+            && Math.abs(h[1] - first[1]) < FROZEN_EPS && Math.abs(h[2] - first[2]) < FROZEN_EPS && h[3]);
 
     samples.push({
         actor: actor.key, frame, sec, action: slot, move: timed ? Math.round(id) : null,
-        clock: timed ? marker.x * 1_000 : null, onGround: actor.onGround,
+        clock: timed ? marker.x * 1_000 : null, onGround: actor.onGround, life: actor.life,
         root: xyz(actor.position), yaw: actor.rotation.yaw * rad, head: head ? place(actor, bones, head) : null,
-        poseDelta: continuous ? delta(previous.basis, basis) : null,
+        poseDelta, frozen,
         left: side(actor, bones, 'L'), right: side(actor, bones, 'R'),
     });
     previous = { frame, key: actor.key, basis };
@@ -213,6 +232,14 @@ globalThis.footwork = {
         }
 
         return samples.splice(0, n);
+    },
+    /**
+     * Undrained sample count, so a drain policy can keep the buffer below the cap.
+     *
+     * @returns {number} Samples collected but not yet drained.
+     */
+    pending() {
+        return samples.length;
     },
     /**
      * Remove the update listener and report any undrained tail.

@@ -47,6 +47,8 @@ function throughEnding(action: StaffAction, name: string, clock: number) {
 }
 
 const volleyCooldown = 15;
+const crowdRange = 2.25;
+const crowdTime = 0.75;
 const landingReplies = [3_030, 3_014, 3_011];
 
 /* Stormveil 213000 Activate, in Act order. Native AI owns movement.
@@ -185,6 +187,7 @@ export class StaffCombat {
     phase = 1;
     pressure = false;
     guardPressure = false;
+    canRespond = false;
     actionable = false;
     current: StringState | null = null;
     beat: string | null = null;
@@ -199,6 +202,9 @@ export class StaffCombat {
     private sequence = 0;
     private blocks = 0;
     private retreats = 0;
+    // Only uninterrupted native exchanges earn replies. Aggression keeps its longer history.
+    private replyExchanges = 0;
+    private replyUntil = 0;
     private neutral = 0;
     private close = 0;
     private answerUntil = 0;
@@ -495,11 +501,11 @@ export class StaffCombat {
      *
      * @param range - Current separation.
      * @param angle - Absolute facing error.
-     * @param answer - Player is crowding or holding guard.
+     * @param spread - Pressure warrants a spread and leaves room to escape.
      * @param approach - Allow new flex plans, keep Act15's usual approach, or require immediate reach.
      * @returns Selected action, or leave this request to native AI.
      */
-    private draw(range: number, angle: number, answer: boolean, approach: Approach) {
+    private draw(range: number, angle: number, spread: boolean, approach: Approach) {
         // Stormveil counter 6 suppresses Acts 07 and 20 on the first decision only.
         const first = this.firstDraw;
 
@@ -547,7 +553,7 @@ export class StaffCombat {
         }
 
         // Only the port's cane spread answers a spent pool. Pressure never bypasses Act13's bands.
-        if (answer && !fresh && range <= guardCounter.range[1] && this.eligible(guardCounter, range, angle)) {
+        if (spread && !fresh && range <= guardCounter.range[1] && this.eligible(guardCounter, range, angle)) {
             return guardCounter;
         }
 
@@ -693,8 +699,9 @@ export class StaffCombat {
         }
 
         const answer = available && (this.aggression === 'pressure' || this.crowded) && this.seconds >= this.counterReady;
+        const spread = answer && room >= guardCounter.room;
 
-        if (this.planned && ((!answer && this.planned === guardCounter) || !this.eligible(this.planned, range, angle)
+        if (this.planned && ((!spread && this.planned === guardCounter) || !this.eligible(this.planned, range, angle)
             || (this.planned.action === 3_017 && range <= 7.5 && room < this.planned.room))) {
             this.planned = undefined;
             this.approachUntil = 0;
@@ -739,11 +746,21 @@ export class StaffCombat {
         }
 
         // A confirmed block sequence earns a delayed cane or a simultaneous cane and sword.
+        let response: SpectralAction | undefined;
+        let closeGuard = false;
+
         if (answer && this.guardPressure) {
             const reply = byAction.get(this.phase === 2 ? 3_031 : 3_021)!;
 
-            if (room >= reply.room && range <= reply.range[1] && this.eligible(reply, range, angle)
-                && !this.cooling(reply.action, this.phase === 2 ? 8 : 40)) {
+            const cooling = this.cooling(reply.action, this.phase === 2 ? 8 : 40);
+
+            closeGuard = this.phase === 1 && this.canRespond && (cooling || range < reply.range[0]);
+
+            if (cooling) {
+                if (this.blocks >= 2 && this.seconds < this.replyUntil) {
+                    response = byAction.get(3_002);
+                }
+            } else if (room >= reply.room && range <= reply.range[1] && this.eligible(reply, range, angle)) {
                 return reply;
             }
         }
@@ -764,6 +781,31 @@ export class StaffCombat {
                 if (room >= reply.room && range <= reply.range[1] && this.eligible(reply, range, angle)
                     && !this.cooling(id, 30) && !(id === 3_030 && this.cooling(3_033, 10))) {
                     return reply;
+                }
+            }
+        }
+
+        // Re-evaluate these replies on each neutral sample; never carry one as an approach plan.
+        if (this.neutral > 0 && !this.afterLanding && this.seconds >= this.counterReady) {
+            if (!this.guardPressure) {
+                if (this.close >= crowdTime && range <= crowdRange) {
+                    response = byAction.get(3_023);
+                } else if (this.retreats >= 2 && this.seconds < this.replyUntil && range > 2.5) {
+                    response = byAction.get(3_019);
+                }
+            }
+
+            if (response && room >= response.room && range <= response.range[1]
+                && this.eligible(response, range, angle) && !this.cooling(response.action, 18)) {
+                return response;
+            }
+
+            if (closeGuard) {
+                const dagger = byAction.get(3_014)!;
+
+                if (room >= dagger.room && range <= dagger.range[1] && this.eligible(dagger, range, angle)
+                    && !this.cooling(dagger.action, 30)) {
+                    return dagger;
                 }
             }
         }
@@ -795,7 +837,7 @@ export class StaffCombat {
         }
 
         if (!this.planned) {
-            this.planned = this.draw(range, angle, answer, approach);
+            this.planned = this.draw(range, angle, spread, approach);
 
             if (this.planned) {
                 this.approachRange = range;
@@ -830,6 +872,8 @@ export class StaffCombat {
         this.flank = undefined;
         this.deferred = 0;
         this.postJumpUntil = 0;
+        this.replyExchanges = 0;
+        this.replyUntil = 0;
         this.used.set(move.action, this.seconds);
     }
 
@@ -852,7 +896,8 @@ export class StaffCombat {
             this.combo = 0;
         }
 
-        if (move && (move.action === 3_014 || move.action === 3_021 || move.action === 3_024 || move.action === 3_027)) {
+        if (move && ((move.action === 3_002 && this.phase === 1) || move.action === 3_014 || move.action === 3_021
+            || move.action === 3_024 || move.action === 3_027)) {
             this.counterReady = this.seconds + 1.5;
         }
     }
@@ -960,10 +1005,10 @@ export class StaffCombat {
         }
 
         this.seconds += dt;
-        this.close = range <= 2.25 ? this.close + dt : 0;
+        this.close = range <= crowdRange ? this.close + dt : 0;
 
         // The donor often backsteps out of clinches before asking for a new opener.
-        if (this.close >= 0.75) {
+        if (this.close >= crowdTime) {
             this.answerUntil = this.seconds + 1.5;
         } else if (range > 4.5) {
             this.answerUntil = 0;
@@ -976,11 +1021,21 @@ export class StaffCombat {
             this.lastUsed[done.action.id] = ++this.sequence;
             this.blocks = done.blocked && !done.hit ? this.blocks + 1 : 0;
             this.retreats = done.retreated && !done.hit && !done.recoil ? this.retreats + 1 : 0;
+            this.replyExchanges = done.phase === phase ? this.replyExchanges + 1 : 0;
+            this.replyUntil = this.replyExchanges >= 2 ? this.seconds + 2 : 0;
             this.completed = null;
         }
 
         this.lastFrame = this.frame;
         const neutral = name === 'Wait' || name === 'Walk' || name === 'Run' || name.startsWith('Brake_');
+
+        if (reset) {
+            this.replyExchanges = 0;
+        }
+
+        if (reset || !neutral) {
+            this.replyUntil = 0;
+        }
 
         this.previous = this.current;
         this.lastBeat = this.beat;
@@ -1004,6 +1059,8 @@ export class StaffCombat {
             if (old && !jumpLink && old.clock !== null && throughEnding(old.action, this.command, old.clock)
                 && !gap && (action || neutral)) {
                 this.completed = old;
+            } else if (old && !jumpLink) {
+                this.replyExchanges = 0;
             }
 
             if (old && jumpLink) {

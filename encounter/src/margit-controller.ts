@@ -24,14 +24,25 @@ const waveRadius = 6.5;
    The min(dt, 1/30) cap keeps one update below 0.2 m. */
 const returnStride = 5;
 const poiseLimit = 6;
-const poiseInterval = 0.55;
-const quietPeriod = 2;
+const quietPeriod = 2.75;
 const breakCooldown = 2.5;
-const staggerDuration = 0.9;
+const staggerDuration = 1.1;
+const timerTolerance = 1e-9;
 /* The settle beats sustain at their last frame: MargitSettleCrouch holds 30 source frames and
    MargitSettleRise 23, both at 30 Hz. The controller times the release on the slot name. */
 const settleCrouch = 1;
 const settleRise = 23 / 30;
+
+/**
+ * Expire a timer on its last tick despite fractional 30 or 60 Hz updates.
+ *
+ * @param remaining - Seconds left before this update.
+ * @param dt - Elapsed gameplay seconds.
+ * @returns Seconds still to wait.
+ */
+function countdown(remaining: number, dt: number) {
+    return remaining - dt > timerTolerance ? remaining - dt : 0;
+}
 
 /**
  * Trim only the outward excess of a measured retreat. The snapshot trails a write
@@ -601,8 +612,12 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
     let anchor: Point | undefined;
     let pressure = 0;
     let poiseDamage = 0;
+    let poiseFrame = -1;
     let recoverAfter = 0;
     let breakRemaining = 0;
+    let recoilFrom: string | undefined;
+    let recoilWait = 0;
+    let opening = 0;
     let staggerRoot: Point | undefined;
     let settle: { root: Point; yaw: number } | undefined;
     let paced: Actor | undefined;
@@ -783,7 +798,7 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
      * @param e - Encounter-filtered contact.
      */
     function contact(e: ActorGuard | ActorDamage) {
-        if (cleared || !key || run.stage !== 'Active') {
+        if (cleared || playerDied || !key || run.stage !== 'Active') {
             return;
         }
 
@@ -794,10 +809,15 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
                 // A poke during a blocked combo is not a dodge. Keep the queued answer.
                 passive = 0;
 
-                // Multiple quick contacts still deal native damage, but count as one poise hit.
-                if (breakRemaining <= 0 && recoverAfter <= quietPeriod - poiseInterval) {
-                    poiseDamage += Math.min(2, e.amount);
-                    recoverAfter = quietPeriod;
+                // Native damage still applies to every contact. Only distinct strikes build poise.
+                if (e.frame > poiseFrame) {
+                    poiseFrame = e.frame;
+                    const interval = e.amount >= 2 ? 0.55 : 0.3;
+
+                    if (!recoilWait && !breakRemaining && recoverAfter <= quietPeriod - interval + timerTolerance) {
+                        poiseDamage = Math.min(poiseLimit, poiseDamage + Math.min(2, e.amount));
+                        recoverAfter = quietPeriod;
+                    }
                 }
             }
 
@@ -823,14 +843,15 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
                 spectral.stopLinks();
             }
 
-            if (outcome === 'staggered' || ((outcome === 'held' || outcome === 'knockedBack') && e.frame !== guardFrame)) {
-                if (guarded > 0 || outcome === 'staggered') {
+            if ((outcome === 'held' || outcome === 'knockedBack' || outcome === 'staggered') && e.frame > guardFrame) {
+                if (guarded > 0) {
                     pressure = 7;
                 }
 
                 guardFrame = e.frame;
                 guarded = 6;
             } else if (outcome === 'hit') {
+                guardFrame = Math.max(guardFrame, e.frame);
                 pressure = 0;
                 guarded = 0;
                 passive = 0;
@@ -941,8 +962,8 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
             const stance = link?.behaviour;
             const waiting = stance === 'InterruptGuard' || stance === 'LockOnWait' || stance === 'LockOnMove' || stance === 'Wait';
 
-            guarded = Math.max(0, guarded - dt);
-            pressure = Math.max(0, pressure - dt);
+            guarded = countdown(guarded, dt);
+            pressure = countdown(pressure, dt);
 
             // Count a stationary shield through small lock-on adjustments, not a real sidestep.
             if (!waiting || !anchor || distance(target, anchor) > 0.85) {
@@ -954,7 +975,8 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
 
             combat.guardPressure = pressure > 0;
             combat.pressure = combat.guardPressure || passive >= 1.5;
-            combat.actionable = waiting && stance !== 'InterruptGuard' && link?.onGround === true
+            combat.canRespond = waiting && stance !== 'InterruptGuard' && link?.onGround === true && link.life !== 0 && !playerDied;
+            combat.actionable = combat.canRespond
                 && boss.onGround === true && range >= 1.8 && range <= 4.1 && player.target()?.key === boss.key;
 
             previousTarget = target;
@@ -962,26 +984,58 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
 
             // Native launch and landing events own movement even if the slot snapshot trails the donor.
             const nativeTravel = boss.behaviour === 'JumpAttack' || boss.behaviour === 'BackStep';
+            const gait = boss.behaviour === 'Run' || boss.behaviour === 'Walk' || boss.behaviour === 'Strafe';
             const landed = name === 'JumpAttack' && combat.current?.clock !== null && combat.beat !== 'J1';
             const braked = name === 'BackStep_Ed' && (boss.speed ?? 0) < 1;
             const canStagger = boss.onGround && (landed || braked
                 || (!nativeTravel && !name.startsWith('BackStep') && !name.startsWith('JumpAttack')));
             const sample = spectral.sample(boss, name);
 
-            breakRemaining = Math.max(0, breakRemaining - dt);
+            breakRemaining = countdown(breakRemaining, dt);
+            recoilWait = countdown(recoilWait, dt);
+            const alive = !playerDied && link?.life !== 0 && boss.life !== 0 && name !== 'Die';
 
-            if (poiseDamage >= poiseLimit) {
-                if (canStagger && !sample?.protectedTake && boss.life !== 0 && name !== 'Die'
+            const recoil = name === 'BigDamageBack' && boss.onGround;
+
+            // Stop pinning a delayed request before we stop watching for it. A different take retires it.
+            if (recoilFrom !== undefined && !recoil && (!canStagger || sample?.protectedTake || (name && name !== recoilFrom))) {
+                recoilFrom = undefined;
+                recoilWait = 0;
+            }
+
+            if (!alive) {
+                recoilFrom = undefined;
+                poiseDamage = 0;
+                recoilWait = 0;
+                opening = 0;
+            } else if (recoilFrom !== undefined && recoil) {
+                recoilFrom = undefined;
+                recoilWait = 0;
+                poiseDamage = 0;
+                recoverAfter = 0;
+                staggerRoot ??= boss.position;
+                opening = staggerDuration;
+                breakRemaining = breakCooldown;
+
+                if (trace) {
+                    log.info('Margit poise break', key, boss.frame);
+                }
+            } else if (opening) {
+                opening = recoil ? countdown(opening, dt) : 0;
+
+                // A displaced looping stride may never make another request of its own.
+                if (!opening && recoil && gait) {
+                    actors.play(boss.actor, 0, boss.behaviour === 'Run' ? 'Z_ResumeRun' : 'Walk', { blend: 9 });
+                }
+            } else if (poiseDamage >= poiseLimit) {
+                if (canStagger && !sample?.protectedTake && name !== 'BigDamageBack'
                     && actors.play(boss.actor, 0, 'BigDamageBack', { blend: 8 })) {
                     poiseDamage = 0;
                     recoverAfter = 0;
                     staggerRoot = boss.position;
-                    breakRemaining = breakCooldown;
+                    recoilFrom = name;
+                    recoilWait = 0.25;
                     releaseRate();
-
-                    if (trace) {
-                        log.info('Margit poise break', key, boss.frame);
-                    }
                 }
             } else if (poiseDamage > 0) {
                 // Count only the portion of this update beyond the quiet period.
@@ -989,7 +1043,7 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
                 recoverAfter = Math.max(0, recoverAfter - dt);
             }
 
-            const staggered = breakRemaining > breakCooldown - staggerDuration;
+            const staggered = recoilWait > 0 || opening > 0;
             const radius = distance(boss.position, margitCenter);
 
             if (!staggered) {
@@ -1020,12 +1074,10 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
                 strafeHeld = false;
             }
 
-            /* The body slot can outlast the protected opening. Cancel the donor's
-               horizontal travel until it releases the recoil, never its floor contact. */
+            // Hold the donor's horizontal drift only during the opening, never its floor contact.
             const drift = staggerRoot ? distance(staggerRoot, boss.position) : 0;
 
-            if (staggerRoot && (next || !boss.onGround || boss.life === 0 || name === 'Die'
-                || (!staggered && name !== 'BigDamageBack') || drift > 0.45)) {
+            if (staggerRoot && (!staggered || next || !boss.onGround || drift > 0.45)) {
                 staggerRoot = undefined;
             } else if (staggerRoot && drift > 0.001) {
                 next = { ...staggerRoot, y: boss.position.y };
@@ -1050,7 +1102,6 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
                 landing = undefined;
             }
 
-            const gait = boss.behaviour === 'Run' || boss.behaviour === 'Walk' || boss.behaviour === 'Strafe';
             const masked = turning && command === name && blockedOpenerAt === boss.frame
                 && (boss.behaviour === 'BasicAttack' || boss.behaviour === 'ConsecutiveAttack');
 
@@ -1172,7 +1223,7 @@ export const createStaffController: MargitFight['createController'] = (run: Duel
 
             // Keep the existing single bark and marker owner. Never advance old cues on an ambiguous clock.
             const room = margitRadius - Math.max(distance(target, margitCenter), radius);
-            const guardStance = (waiting || stance === 'SideStep') && link?.onGround === true && !playerDied;
+            const guardStance = combat.guardPressure && (waiting || stance === 'SideStep') && link?.onGround === true && alive;
             const progress = spectral.update(boss, target, name, dt, range, room, staggered, locomotion.planted, sample, !!next, guardStance);
 
             // The donor can enter its attack even though our pivot cancelled the body request.

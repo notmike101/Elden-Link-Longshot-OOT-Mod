@@ -5,8 +5,8 @@ Fight Margit in adult Link’s Hyrule Field. This repository contains the **sour
 | What you have | Where to start |
 | --- | --- |
 | A clean PC and this repository | [Install the tools](docs/windows.md), then [build the source archives](docs/build-install.md). You can list the required files, inspect the code and test installation with synthetic inputs. |
-| Your own compatible, converted assets | [Make a private transfer and check it on the new PC](docs/private-inputs.md). Upgrade the pre-motion version once, then [install into a separate profile](docs/build-install.md#install-for-play). |
-| An older 0.5.0 overlay, including builds from `a4f186b` through `bee426c` | [Rebuild from the original pre-motion transfer](docs/private-inputs.md#on-the-new-pc) into a new folder. The footwork update changes all four animation banks without changing the version number. Review the new [camera permission](docs/play-troubleshooting.md) when enabling the update. |
+| Your own conversion with the current private animation banks | [Make and verify a private transfer](docs/private-inputs.md), then [install into a separate profile](docs/build-install.md#install-for-play). |
+| Only an older 0.5.0 overlay or pre-motion transfer | Keep your existing installation. The public tools build source archives but cannot recreate the [current private footwork banks](docs/private-inputs.md#on-the-new-pc). |
 | Only the retail games or loose character archives | Read [what the conversion tools can and cannot do](docs/private-inputs.md#conversion-boundary). The kit cannot create the required merged rig, animation graph and actor packs from retail files. |
 | A complete local installation | [Enable, summon, rematch or troubleshoot](docs/play-troubleshooting.md). |
 
