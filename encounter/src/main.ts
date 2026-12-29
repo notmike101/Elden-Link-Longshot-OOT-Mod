@@ -120,6 +120,9 @@ let clearRecorded = false;
 let summoning = false;
 let checking = false;
 let heldCaster: Actor | undefined;
+let lossFrozen: Actor | undefined;
+let lossHoldArmed = false;
+let lossHoldElapsed = 0;
 let cap: ReturnType<typeof damageTaken.add> | undefined;
 let key: string | null = null;
 // save.loaded replaces the Duel, so its identity also identifies this save session.
@@ -129,6 +132,9 @@ let activeLink: { key: string; frame: number; died: boolean; view: DuelView } | 
 let deathElapsed: number | undefined;
 const resultHold = 4;
 const lossFade = 0.4;
+/* Bounded backstop for the loss hold: the committed attack's name normally leaves the set
+   after the native recovery (~1.5s), but if it never does, freeze anyway once this elapses. */
+const lossHoldRecovery = 2.5;
 let deathPoint: Point | undefined;
 let collapse: { actor: Actor; held: boolean } | undefined;
 let bossReturnElapsed = 0;
@@ -143,6 +149,8 @@ let fbThrowLogged = false;
 let skipArmed = false;
 let seen = false;
 let lastMove = '';
+// The committed attacks whose completion the loss hold waits for.
+const committedAttack = /^(Weapon|Jump|Repel|Z_MargitStaff|Z_MargitHammer)/;
 
 /**
  * Update the HUD, clearing any omitted rows.
@@ -221,9 +229,21 @@ function endCollapse() {
     collapse = undefined;
 }
 
+/** Release the loss hold so the next encounter or revive starts unfrozen. */
+function releaseLossHold() {
+    lossHoldArmed = false;
+    lossHoldElapsed = 0;
+
+    if (lossFrozen) {
+        actors.freeze(lossFrozen, false);
+        lossFrozen = undefined;
+    }
+}
+
 /** Release any held animation rate and retire this attempt's native actor. */
 function removeOpponent() {
     endCollapse();
+    releaseLossHold();
 
     if (key) {
         actors.remove(key);
@@ -1547,6 +1567,31 @@ game.update.on(({ dt }) => {
         if (revived) {
             removeOpponent();
             perimeter.clear();
+        }
+
+        /* Hold the post-attack pose: arm once the committed attack is in progress, then
+           freeze when its name leaves the set or the bounded recovery elapses, whichever
+           comes first, so a freeze is guaranteed even if the name never exits. A transient
+           null name neither arms nor freezes. */
+        if (!revived && boss.createController && key && !lossFrozen) {
+            const a = actors.list({ key }).at(0);
+            const name = a ? actors.animation(a.actor)?.[0]?.name ?? null : null;
+
+            if (a && committedAttack.test(name ?? '')) {
+                lossHoldArmed = true;
+            }
+
+            if (a && lossHoldArmed) {
+                lossHoldElapsed += dt;
+
+                const attackEnded = name !== null && !committedAttack.test(name);
+
+                if ((attackEnded || lossHoldElapsed >= lossHoldRecovery)
+                    && actors.freeze(a.actor, true)) {
+                    lossFrozen = a.actor;
+                    log.info('loss hold', game.state().frame, name, attackEnded ? 'attack-ended' : 'recovery-timeout');
+                }
+            }
         }
 
         if (revived && !dialogue?.playing()) {
